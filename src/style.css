@@ -117,6 +117,14 @@ html:has(.game-layout[data-hint-open]), body:has(.game-layout[data-hint-open]) {
 .hint-step-label:empty, .hint-placements:empty { display: none; }
 .hint-content { min-height: 0; padding: 12px 13px; overflow-y: auto; overscroll-behavior: contain; font-size: 13px; line-height: 1.5; }
 .hint-board-key { margin-top: 7px; color: #5d4826; font-size: 11px; line-height: 1.4; }
+.hint-batch { margin-top: 8px; }
+.hint-batch-counts { display: flex; flex-wrap: wrap; gap: 5px; }
+.hint-batch-counts span { display: inline-flex; align-items: center; gap: 4px; border: 1px dashed currentColor; border-radius: 4px; padding: 2px 6px; font-size: 12px; font-weight: 800; }
+.hint-batch-counts i { font: 900 13px/1 system-ui, sans-serif; }
+.hint-batch-counts [data-batch-mark="fill"] { color: #42216c; background: #eddbfd; }
+.hint-batch-counts [data-batch-mark="cross"] { color: #893722; background: #ffe5cd; }
+.hint-gain { margin-top: 5px; color: #5d4826; font-size: 12px; }
+.hint-gain:empty { display: none; }
 .hint-placements { display: grid; gap: 4px; margin-top: 8px; }
 .hint-strip { display: flex; }
 .hint-strip i { width: min(5.2vw, 17px); aspect-ratio: 1; border: 1px solid var(--ink); background: var(--white); }

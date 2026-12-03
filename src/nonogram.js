@@ -210,6 +210,15 @@ class NonogramGame extends GridGame {
     return this.activeHint;
   }
 
+  hintChanges() {
+    const hint = this.activeHint;
+    if (hint?.status !== "step") return [];
+    const changes = hint.changes ?? [{ index: hint.index, mark: hint.mark }];
+    const valid = changes.every(({ index, mark }) => Number.isInteger(index) &&
+      this.board[index] === MARKS.erase && (mark === MARKS.fill || mark === MARKS.cross));
+    return valid && new Set(changes.map(({ index }) => index)).size === changes.length ? changes : [];
+  }
+
   highlightHint(step, final) {
     this.clearPreview();
     for (const element of this.querySelectorAll("[data-hint]")) element.removeAttribute("data-hint");
@@ -223,7 +232,7 @@ class NonogramGame extends GridGame {
       clue?.setAttribute("data-hint", "clue");
       if (Number.isInteger(focus)) clue?.children[focus]?.setAttribute("data-hint-run", "");
     }
-    if (step > 0 || hint.status !== "step") {
+    if ((step > 0 || hint.status !== "step") && (!final || hint.status !== "step")) {
       const highlights = reason?.highlights ?? hint.highlights;
       for (const index of highlights) this.cells[index]?.setAttribute("data-hint", "range");
     }
@@ -237,30 +246,44 @@ class NonogramGame extends GridGame {
       }
       for (const offset of blockedOffsets) this.cells[cells[offset]]?.setAttribute("data-hint", "blocker");
     }
-    if (final && hint.status === "step") this.cells[hint.index]?.setAttribute("data-hint", "target");
+    if (final) {
+      for (const { index } of this.hintChanges()) this.cells[index]?.setAttribute("data-hint", "target");
+    }
   }
 
   clearPreview() {
-    for (const overlay of this.querySelectorAll(".ng-preview")) overlay.remove();
+    for (const overlay of this.querySelectorAll(".ng-preview")) {
+      if (overlay.dataset.kind.startsWith("target-")) overlay.parentElement.removeAttribute("aria-description");
+      overlay.remove();
+    }
+  }
+
+  addPreview(index, kind, label = "") {
+    const cell = this.cells[index];
+    if (!cell) return;
+    const overlay = document.createElement("span");
+    overlay.className = "ng-preview";
+    overlay.dataset.kind = kind;
+    overlay.setAttribute("aria-hidden", "true");
+    if (this.board[index] === MARKS.erase) overlay.textContent = label;
+    cell.append(overlay);
   }
 
   previewHint(diagram, candidate, final) {
     this.clearPreview();
+    if (final) {
+      for (const { index, mark } of this.hintChanges()) {
+        const fill = mark === MARKS.fill;
+        this.addPreview(index, fill ? "target-fill" : "target-cross", fill ? "■" : "×");
+        this.cells[index]?.setAttribute("aria-description", fill ? "提示建议填充" : "提示建议标叉");
+      }
+      return;
+    }
     const base = this.activeHint?.diagram;
-    if (!base || !diagram || final) return;
+    if (!base || !diagram) return;
     const { cells, focusRun, view, runIndices, blockedOffsets = [], annotations = [] } = { ...base, ...diagram };
     const runs = candidate?.runs ?? diagram.runs ?? base.runs;
-    const show = (offset, kind, label = "") => {
-      const cell = this.cells[cells[offset]];
-      if (!cell) return;
-      const overlay = document.createElement("span");
-      overlay.className = "ng-preview";
-      overlay.dataset.kind = kind;
-      overlay.setAttribute("aria-hidden", "true");
-      // Keep the player's solid fills and crosses visible, even in a failed trial.
-      if (this.board[cells[offset]] === MARKS.erase) overlay.textContent = label;
-      cell.append(overlay);
-    };
+    const show = (offset, kind, label) => this.addPreview(cells[offset], kind, label);
     if (view === "marks" || view === "hypothesis") {
       for (const { kind, from, to } of annotations) {
         if (kind === "bound" || (kind === "gap" && (view === "marks" || runIndices?.length === 1))) {
@@ -309,12 +332,17 @@ class NonogramGame extends GridGame {
   }
 
   applyHint() {
-    const hint = this.activeHint;
-    if (hint?.status !== "step" || this.request || this.stroke || this.won || this.board[hint.index] !== MARKS.erase) return;
-    const before = [...this.board];
-    this.applyMarks([hint.index], hint.mark);
+    if (this.request || this.stroke || this.won) return;
+    const changes = this.hintChanges();
+    if (!changes.length) return;
+    const before = this.board;
+    const board = [...before];
+    for (const { index, mark } of changes) board[index] = mark;
+    this.board = board;
+    this.mistakes.clear();
+    this.message = "";
     this.commit(before);
-    this.focusCell(hint.index);
+    this.focusCell(changes[0].index);
   }
 
   finishMove() {

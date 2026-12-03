@@ -2,6 +2,7 @@ import './nonogram.js';
 import './lits.js';
 import { techniques } from './nonogram-techniques.js';
 import { TECHNIQUES } from './human.js';
+import { MARKS } from './grid-game.js';
 
 const games = new Map([
   ['nonogram', {
@@ -277,13 +278,20 @@ class PuzzleArcade extends HTMLElement {
               <div><p class="hint-step-label"></p><h3 id="hint-title" tabindex="-1"></h3></div>
               <button type="button" class="button hint-close" data-action="hint-close" aria-label="关闭提示">${icon('cross', 16)}</button>
             </div>
-            <div class="hint-content"><p class="hint-text" aria-live="polite"></p><div class="hint-placements"></div><p class="hint-board-key" hidden>棋盘斜纹是演示，实色和 × 是已有标记。</p></div>
+            <div class="hint-content">
+              <p class="hint-text" aria-live="polite"></p><div class="hint-placements"></div>
+              <p class="hint-board-key" hidden>棋盘斜纹是演示，实色和 × 是已有标记。</p>
+              <div class="hint-batch" hidden>
+                <div class="hint-batch-counts" role="group" aria-label="本步操作"></div>
+                <p class="hint-gain"></p>
+              </div>
+            </div>
             <div class="hint-footer">
               <button type="button" class="hint-guide-link" data-action="hint-guide" hidden></button>
               <div class="hint-actions">
                 <button type="button" class="button" data-action="hint-prev">上一步</button>
                 <button type="button" class="button yellow" data-action="hint-next">下一步</button>
-                <button type="button" class="button mint" data-action="hint-apply">应用这一格</button>
+                <button type="button" class="button mint" data-action="hint-apply">应用这一步</button>
               </div>
             </div>
           </section>` : ''}
@@ -534,7 +542,7 @@ class PuzzleArcade extends HTMLElement {
       placements.append(caption);
       const direction = hint.axis === 'column' ? '每条图从左到右对应棋盘从上到下。' : '';
       const showOverlap = hint.placementCount > 1;
-      const guide = showOverlap ? `橙框标出所有排法中都必须${hint.mark === 1 ? '填色' : '留空'}的待定格。` : '';
+      const guide = showOverlap ? '橙框标出每种摆法都得出相同结论的格子。' : '';
       caption.textContent += `。${direction}${guide}`;
       for (const mask of samples) {
         const strip = document.createElement('div');
@@ -560,7 +568,21 @@ class PuzzleArcade extends HTMLElement {
     if (technique) guide.textContent = `图鉴 · ${technique.title}`;
     card.querySelector('[data-action="hint-prev"]').hidden = this.hintStep === 0;
     card.querySelector('[data-action="hint-next"]').hidden = final;
-    card.querySelector('[data-action="hint-apply"]').hidden = !final || hint.status !== 'step';
+    const changes = final ? this.board.hintChanges() : [];
+    card.querySelector('[data-action="hint-apply"]').hidden = !changes.length;
+    const batch = card.querySelector('.hint-batch');
+    batch.hidden = !changes.length;
+    if (changes.length) {
+      const fills = changes.filter(({ mark }) => mark === MARKS.fill).length;
+      const crosses = changes.length - fills;
+      batch.querySelector('.hint-batch-counts').innerHTML =
+        `${fills ? `<span data-batch-mark="fill"><i aria-hidden="true">■</i>填充 ${fills} 格</span>` : ''}
+        ${crosses ? `<span data-batch-mark="cross"><i aria-hidden="true">×</i>标叉 ${crosses} 格</span>` : ''}`;
+      const { unlocked = 0, lines = 0 } = hint.gain ?? {};
+      const axis = hint.axis === 'row' ? '列' : '行';
+      batch.querySelector('.hint-gain').textContent = unlocked > 0 && lines > 0
+        ? `接下来，预计能从 ${lines} ${axis}再确定 ${unlocked} 格。` : '';
+    }
     card.inert = false;
     card.hidden = false;
     card.querySelector('.hint-content').scrollTop = 0;
