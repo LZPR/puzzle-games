@@ -329,38 +329,46 @@ function boundsSteps(line, move, marks, targetOffset) {
     left[ordinal].minStart === right[ordinal].maxStart && runs[ordinal].minStart === runs[ordinal].maxStart);
   for (const [packed, fromLeft] of [[left, true], [right, false]]) {
     const direction = axis === "row" ? fromLeft ? "左端" : "右端" : fromLeft ? "上端" : "下端";
-    const relevant = focusRun === null ? packed : fromLeft ?
-      packed.slice(0, Math.max(...ordinals) + 1) : packed.slice(Math.min(...ordinals));
-    const proofRuns = fixedByPacking ? [...relevant, ...right.slice(Math.min(...ordinals))] : relevant;
-    const blockers = [...new Set(proofRuns.flatMap(run => run.blockers))].sort((a, b) => a - b);
-    let text = `从${direction}紧贴着摆，段与段之间留一格。图中起点就是这一侧能推到的边界。`;
+    const runIndices = fromLeft ? packed.map((_, index) => index).slice(0, Math.max(...ordinals) + 1) :
+      packed.map((_, index) => index).slice(Math.min(...ordinals));
+    const blockers = [...new Set(runIndices.flatMap(index => packed[index].blockers))].sort((a, b) => a - b);
+    const bound = fromLeft ? "最早" : "最晚";
+    const placement = ordinals.length === 1 ?
+      `第 ${ordinals[0] + 1} 段${bound}从第 ${packed[ordinals[0]].minStart + 1} 格起。` :
+      `图中标出各段的${bound}起点。`;
+    let text = `从${direction}依次紧排，段间留一格。${placement}`;
     if (blockers.length) {
       const crosses = blockers.some(offset => marks[offset] === CROSS);
       const fills = blockers.some(offset => marks[offset] === FILL);
       const why = crosses && fills ? "避开叉号，也别连上相邻的填色" :
         crosses ? "避开叉号" : "别连上相邻的填色";
-      text = `从${direction}依次摆放，留出段间空格。到图中标记处要挪开，${why}。`;
-    }
-    let visualRuns = packed;
-    let runIndices = fromLeft ? packed.map((_, index) => index).slice(0, Math.max(...ordinals) + 1) :
-      packed.map((_, index) => index).slice(Math.min(...ordinals));
-    let reservedRunIndices = [];
-    if (fixedByPacking) {
-      if (!fromLeft) break;
-      text = blockers.length ? "两端各留出对应段和间隔，再避开图中的阻挡。起点落在同一处，所以位置固定。" :
-        "两端各留出对应段和间隔。两边的起点落在同一处，所以位置固定。";
-      visualRuns = left.map((run, index) => index > Math.max(...ordinals) ? right[index] : run);
-      runIndices = visualRuns.map((_, index) => index);
-      reservedRunIndices = runIndices.filter(index => !ordinals.includes(index));
+      text = `从${direction}紧排并留间隔，${why}。${placement}`;
     }
     steps.push({
       text, highlights: blockers.length ? blockers.map(index => cells[index]) : cells,
       diagram: {
-        view: fixedByPacking ? "fixed" : fromLeft ? "left" : "right", runs: visualRuns, focusRun, blockedOffsets: blockers,
-        runIndices, reservedRunIndices,
-        annotations: packingAnnotations(visualRuns, runIndices, fromLeft, blockers, marks),
+        view: fromLeft ? "left" : "right", runs: packed, focusRun, blockedOffsets: blockers,
+        runIndices, reservedRunIndices: fixedByPacking ? runIndices.filter(index => !ordinals.includes(index)) : [],
+        annotations: packingAnnotations(packed, runIndices, fromLeft, blockers, marks),
       },
     });
+  }
+  if (fixedByPacking) {
+    const position = runs[ordinals[0]].minStart + 1;
+    steps.push({
+      text: ordinals.length === 1 ?
+        `起点不能早于第 ${position} 格，也不能晚于第 ${position} 格，所以这段只有图中的位置。` :
+        "每段的最早和最晚起点都重合，所以这些段的位置已经确定。",
+      highlights: ordinals.flatMap(index => cells.slice(runs[index].minStart, runs[index].minStart + runs[index].length)),
+      diagram: {
+        view: "fixed", runs, focusRun, runIndices: ordinals,
+        annotations: ordinals.map(index => {
+          const run = runs[index];
+          return labelRange("run", "唯一位置", run.minStart, run.minStart + run.length - 1);
+        }),
+      },
+    });
+    return steps;
   }
   if (anchors.length && !constrained) {
     for (const anchor of anchors) {

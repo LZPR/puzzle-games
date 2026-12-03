@@ -159,6 +159,30 @@ test("rejects a later start by showing how the tightly packed suffix collides", 
   assert.match(fixed.text, /只能从第 4 格开始/);
 });
 
+test("shows opposite packing bounds separately before drawing only the fixed run", () => {
+  const clues = {
+    rows: [[3], [1, 1], [2, 1], [1, 1], [2, 1]],
+    columns: [[1, 2], [1, 1, 1], [1, 1], [1, 2], [2]],
+  };
+  const board = [..."0100202021010211221201212"].map(Number);
+  const hint = findHint(clues, board);
+  const [, fromTop, fromBottom, fixed] = hint.reasonSteps;
+
+  assert.equal(hint.axis, "column");
+  assert.equal(hint.diagram.focusRun, 0);
+  assert.deepEqual([fromTop, fromBottom, fixed].map(step => step.diagram.view), ["left", "right", "fixed"]);
+  assert.match(fromTop.text, /从上端.*最早从第 1 格起/);
+  assert.deepEqual(fromTop.diagram.runIndices, [0]);
+  assert.deepEqual(fromTop.diagram.blockedOffsets, []);
+  assert.match(fromBottom.text, /从下端.*避开叉号.*最晚从第 1 格起/);
+  assert.deepEqual(fromBottom.diagram.runIndices, [0, 1]);
+  assert.deepEqual(fromBottom.diagram.reservedRunIndices, [1]);
+  assert.deepEqual(fromBottom.diagram.blockedOffsets, [3, 4]);
+  assert.match(fixed.text, /不能早于第 1 格，也不能晚于第 1 格/);
+  assert.deepEqual(fixed.diagram.runIndices, [0]);
+  assert.deepEqual(fixed.highlights, [2]);
+});
+
 test("seals a uniquely identifiable complete run and packs the remaining exact-length side", () => {
   const marks = Array(15).fill(0);
   for (const offset of [0, 8, 9, 10]) marks[offset] = 1;
