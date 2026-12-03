@@ -26,6 +26,7 @@ const games = new Map([
       '拖动会锁定在同一行或列。指针旁显示描边范围内的格数，包括两端和已有标记的格子。往回拖可以缩短线段。',
       '鼠标可用左键长按或右键标叉。左键长按后拖动可连续标叉。',
       '松手后，连续填充段与整行或整列的提示吻合时，提示数字会跳动并变绿。只对照填充段长度和顺序，空白与叉号都用来隔开填充段。',
+      '卡住时可打开棋盘旁的「提示」，逐步查看推理并选择是否把最后一步应用到棋盘。',
     ],
   }],
   ['lits', {
@@ -100,6 +101,8 @@ class PuzzleArcade extends HTMLElement {
   connectedCallback() {
     this.addEventListener('click', this.handleClick);
     this.addEventListener('game-state', this.updateState);
+    this.addEventListener('hint-dismissed', this.handleHintDismissed);
+    this.addEventListener('keydown', this.handleHintKey);
     window.addEventListener('hashchange', this.route);
     this.route();
   }
@@ -107,6 +110,8 @@ class PuzzleArcade extends HTMLElement {
   disconnectedCallback() {
     this.removeEventListener('click', this.handleClick);
     this.removeEventListener('game-state', this.updateState);
+    this.removeEventListener('hint-dismissed', this.handleHintDismissed);
+    this.removeEventListener('keydown', this.handleHintKey);
     window.removeEventListener('hashchange', this.route);
   }
 
@@ -117,6 +122,7 @@ class PuzzleArcade extends HTMLElement {
 
   render(route) {
     const game = games.get(route);
+    this.closeHint();
     this.activeGame = game;
     this.activeSettings = null;
     this.previousMoves = undefined;
@@ -138,6 +144,7 @@ class PuzzleArcade extends HTMLElement {
   }
 
   gameMarkup(game, route) {
+    const hasHints = route === 'nonogram';
     return `
       <main class="shell" data-game="${route}">
         <div class="game-intro">
@@ -151,9 +158,21 @@ class PuzzleArcade extends HTMLElement {
           <section class="panel game-panel" aria-labelledby="board-title">
             <div class="game-panel-header">
               <div class="panel-title"><span class="panel-lights" aria-hidden="true"><i></i><i></i><i></i></span><h2 id="board-title">${game.title}棋盘</h2></div>
-              <span class="puzzle-label" data-status="puzzle">自由挑战</span>
+              <div class="board-header-actions">
+                <span class="puzzle-label" data-status="puzzle">自由挑战</span>
+                ${hasHints ? `<button type="button" class="button yellow hint-button" data-action="hint" aria-expanded="false" aria-controls="hint-card" disabled>${icon('help', 16)}<span>提示</span></button>` : ''}
+              </div>
             </div>
             <div class="board-body"><${game.element}></${game.element}></div>
+            ${hasHints ? `<section class="hint-card" id="hint-card" aria-labelledby="hint-title" hidden>
+              <div class="hint-heading"><h3 id="hint-title" tabindex="-1"></h3><button type="button" class="button hint-close" data-action="hint-close" aria-label="关闭提示">${icon('cross', 16)}</button></div>
+              <div class="hint-content"><p class="hint-step-label"></p><p class="hint-text" aria-live="polite"></p><div class="hint-placements"></div></div>
+              <div class="hint-actions">
+                <button type="button" class="button" data-action="hint-prev">上一步</button>
+                <button type="button" class="button yellow" data-action="hint-next">下一步</button>
+                <button type="button" class="button mint" data-action="hint-apply">应用这一格</button>
+              </div>
+            </section>` : ''}
             <p class="touch-hint"><strong>轻点填充 · 长按标叉</strong><span>直接拖动填充，长按后拖动标叉。起点已有相同标记时，改为擦除。</span></p>
             <div class="board-footer">
               <span><i class="legend-square" aria-hidden="true"></i>填充</span>
@@ -244,6 +263,26 @@ class PuzzleArcade extends HTMLElement {
     const button = event.target.closest('button');
     if (!button) return;
     const { command, action } = button.dataset;
+    if (action === 'hint') {
+      if (this.hint) {
+        this.closeHint(true);
+      } else {
+        this.hint = this.board.requestHint();
+        this.hintStep = 0;
+        if (this.hint) {
+          this.renderHint();
+          this.querySelector('#hint-title').focus();
+        }
+      }
+      return;
+    }
+    if (action === 'hint-close') this.closeHint(true);
+    if (action === 'hint-prev' || action === 'hint-next') {
+      this.hintStep += action === 'hint-next' ? 1 : -1;
+      this.renderHint();
+      if (button.hidden || button.disabled) this.querySelector('#hint-title').focus();
+    }
+    if (action === 'hint-apply') this.board.applyHint();
     if (action === 'sound') {
       this.soundEnabled = !this.soundEnabled;
       button.innerHTML = icon(this.soundEnabled ? 'sound' : 'mute', 19);
@@ -262,6 +301,71 @@ class PuzzleArcade extends HTMLElement {
       this.playSound(command === 'check' ? 600 : 460);
     }
   };
+
+  handleHintDismissed = () => this.closeHint();
+
+  handleHintKey = (event) => {
+    if (event.defaultPrevented || event.key !== 'Escape' || !this.hint || this.querySelector('dialog').open) return;
+    event.preventDefault();
+    this.closeHint(true);
+  };
+
+  closeHint(restoreFocus = false) {
+    if (!this.hint) return;
+    this.hint = null;
+    this.board?.dismissHint();
+    this.querySelector('.hint-card').hidden = true;
+    const button = this.querySelector('[data-action="hint"]');
+    button.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) button.focus();
+  }
+
+  renderHint() {
+    const hint = this.hint;
+    const steps = hint.reasonSteps?.length ? hint.reasonSteps : [{ text: hint.explanation }];
+    const final = this.hintStep === steps.length - 1;
+    const card = this.querySelector('.hint-card');
+    this.querySelector('[data-action="hint"]').setAttribute('aria-expanded', 'true');
+    card.querySelector('h3').textContent = hint.status === 'step' ? '解题提示' : hint.title;
+    card.querySelector('.hint-step-label').textContent = steps.length > 1 ? `第 ${this.hintStep + 1} 步 / 共 ${steps.length} 步` : '';
+    card.querySelector('.hint-text').textContent = steps[this.hintStep].text;
+    const placements = card.querySelector('.hint-placements');
+    placements.replaceChildren();
+    if (this.hintStep > 0 && !final && hint.placements?.length) {
+      const samples = hint.placements.slice(0, 4);
+      const caption = document.createElement('p');
+      caption.textContent = samples.length < hint.placementCount
+        ? `共 ${hint.placementCount} 种摆法，以下为其中 ${samples.length} 种`
+        : `全部 ${hint.placementCount} 种摆法`;
+      placements.append(caption);
+      const direction = hint.axis === 'column' ? '每条图从左到右对应棋盘从上到下。' : '';
+      const showOverlap = hint.placementCount > 1;
+      const guide = showOverlap ? `橙框标出所有排法中都必须${hint.mark === 1 ? '填色' : '留空'}的待定格。` : '';
+      caption.textContent += `。${direction}${guide}`;
+      for (const mask of samples) {
+        const strip = document.createElement('div');
+        strip.className = 'hint-strip';
+        strip.setAttribute('role', 'img');
+        const description = [];
+        for (let i = 0; i < this.board.puzzle.size; i += 1) {
+          const square = document.createElement('i');
+          const filled = Boolean(mask & (1 << i));
+          square.toggleAttribute('data-filled', filled);
+          const forced = showOverlap && hint.forcedOffsets.includes(i);
+          square.toggleAttribute('data-forced', forced);
+          strip.append(square);
+          description.push((forced ? '必须' : '') + (filled ? '填色' : '留空'));
+        }
+        strip.setAttribute('aria-label', description.join('、'));
+        placements.append(strip);
+      }
+    }
+    card.querySelector('[data-action="hint-prev"]').hidden = this.hintStep === 0;
+    card.querySelector('[data-action="hint-next"]').hidden = final;
+    card.querySelector('[data-action="hint-apply"]').hidden = !final || hint.status !== 'step';
+    card.hidden = false;
+    this.board.highlightHint(this.hintStep, final);
+  }
 
   updateState = ({ detail }) => {
     const status = name => this.querySelector(`[data-status="${name}"]`);
@@ -288,6 +392,8 @@ class PuzzleArcade extends HTMLElement {
     this.querySelector('[data-command="redo"]').disabled = !canRedo;
     this.querySelector('[data-command="next"]').disabled = Boolean(generating);
     this.querySelector('[data-action="new"]').disabled = Boolean(generating);
+    const hintButton = this.querySelector('[data-action="hint"]');
+    if (hintButton) hintButton.disabled = Boolean(generating) || !total;
     const settings = {
       size: String(size ?? game.defaultSize),
       difficulty: difficultyName ? difficulty : Object.keys(game.difficulties)[0],

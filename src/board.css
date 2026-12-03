@@ -120,6 +120,49 @@ lits-game > .ng-stroke-count {
   background: #dcf3e5;
 }
 
+.ng-clue[data-hint="clue"] {
+  position: relative;
+  z-index: 1;
+  border-radius: 7px;
+  outline: 2px solid #9c6800;
+  outline-offset: -3px;
+  color: #462e05;
+  background: #ffed9e;
+}
+
+.ng-cell[data-hint="range"]::before,
+.ng-cell[data-hint="target"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.ng-cell[data-hint="range"]::before {
+  background: #ffda5073;
+}
+
+.ng-cell[data-hint="target"]::before {
+  z-index: 1;
+  inset: 1px;
+  border: 2px solid #8a4b00;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #fff7ce;
+  background: #ffdb6e57;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ng-cell[data-hint="range"]::before,
+  .ng-cell[data-hint="target"]::before {
+    animation: ng-hint-reveal .26s ease-out both;
+  }
+
+  @keyframes ng-hint-reveal {
+    from { opacity: 0; transform: scale(.83); }
+    to { opacity: 1; transform: scale(1); }
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .ng-clue[data-animate-match] {
     animation: ng-clue-flash .48s ease-out both;

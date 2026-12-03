@@ -1,5 +1,6 @@
 import { GridGame, MARK_NAMES, MARKS } from "./grid-game.js";
 import { cluesFor, matches, PUZZLES } from "./puzzles.js";
+import { findHint } from "./hints.js";
 
 const SAVE_KEY = "nonogram-progress-v1";
 const DEFAULT_SIZE = 10;
@@ -63,6 +64,7 @@ class NonogramGame extends GridGame {
   }
 
   load(puzzle, puzzleIndex, saved) {
+    this.dismissHint(true);
     this.puzzleIndex = puzzleIndex;
     this.puzzle = puzzle;
     const { size, id } = this.puzzle;
@@ -82,6 +84,7 @@ class NonogramGame extends GridGame {
   newPuzzle(size, difficulty) {
     if (!this.isConnected || !SIZES.includes(size) || !DIFFICULTIES.includes(difficulty)) return;
     this.finishStroke();
+    this.dismissHint(true);
     this.stopGeneration();
 
     const request = { size, difficulty };
@@ -195,7 +198,44 @@ class NonogramGame extends GridGame {
     this.toggleAttribute("data-won", this.won);
   }
 
+  requestHint() {
+    if (!this.puzzle || this.request || this.stroke) return null;
+    this.activeHint = findHint(this.clueGroups, this.board);
+    return this.activeHint;
+  }
+
+  highlightHint(step, final) {
+    for (const element of this.querySelectorAll("[data-hint]")) element.removeAttribute("data-hint");
+    const hint = this.activeHint;
+    if (!hint) return;
+    if (hint.axis !== null && hint.lineIndex !== null) {
+      this.querySelectorAll(`.ng-clue--${hint.axis}`)[hint.lineIndex]?.setAttribute("data-hint", "clue");
+    }
+    if (step > 0 || hint.status !== "step") {
+      const highlights = hint.reasonSteps?.[step]?.highlights ?? hint.highlights;
+      for (const index of highlights) this.cells[index]?.setAttribute("data-hint", "range");
+    }
+    if (final && hint.status === "step") this.cells[hint.index]?.setAttribute("data-hint", "target");
+  }
+
+  dismissHint(notify = false) {
+    if (!this.activeHint) return;
+    this.activeHint = null;
+    this.highlightHint(0, false);
+    if (notify) this.dispatchEvent(new CustomEvent("hint-dismissed", { bubbles: true }));
+  }
+
+  applyHint() {
+    const hint = this.activeHint;
+    if (hint?.status !== "step" || this.request || this.stroke || this.won || this.board[hint.index] !== MARKS.erase) return;
+    const before = [...this.board];
+    this.applyMarks([hint.index], hint.mark);
+    this.commit(before);
+    this.focusCell(hint.index);
+  }
+
   finishMove() {
+    this.dismissHint(true);
     this.won = matches(this.board, this.puzzle.solution);
     if (this.won) {
       this.elapsed = this.seconds();
