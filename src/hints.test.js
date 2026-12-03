@@ -121,12 +121,42 @@ test("an obstacle-derived fixed placement appears once with its blockers", () =>
   const clues = { rows: [[1], [1], [1]], columns: [[1], [1], [1]] };
   const hint = findHint(clues, [0, 2, 2, 0, 0, 0, 0, 0, 0]);
   const fixed = hint.reasonSteps.filter(step => step.diagram?.view === "fixed");
+  const trials = hint.reasonSteps.filter(step => step.diagram?.view === "hypothesis");
   assert.equal(hint.technique, "run-overlap");
   assert.equal(fixed.length, 1);
-  assert.match(fixed[0].text, /避开图中的阻挡/);
-  assert.ok(fixed[0].diagram.annotations.some(annotation => annotation.kind === "blocked" && annotation.from === 1));
+  assert.deepEqual(trials.map(step => step.diagram.blockedOffsets), [[1], [2]]);
+  assert.match(fixed[0].text, /只能从第 1 格开始/);
   assert.doesNotMatch(hint.explanation, /两种极限/);
   assert.equal(hint.index, 0);
+});
+
+test("rejects a later start by showing how the tightly packed suffix collides", () => {
+  const line = [2, 4, 1, 1, 2];
+  const clues = { rows: [line, [1], [1], [1], [1], [1]], columns: Array.from({ length: 15 }, () => [1]) };
+  const board = Array(90).fill(0);
+  board[0] = board[1] = 1;
+  board[2] = board[9] = 2;
+  for (let row = 1; row < 6; row += 1) board[row * 15] = board[row * 15 + 1] = 2;
+
+  const hint = findHint(clues, board);
+  assert.equal(hint.diagram.focusRun, 1);
+  assert.equal(hint.index, 3);
+  const [, slack, range, assumption, clash, fixed] = hint.reasonSteps;
+  assert.match(slack.text, /全线只多 1 格/);
+  assert.match(range.text, /前面的段与间隔至少占 3 格/);
+  assert.equal(assumption.diagram.view, "hypothesis");
+  assert.deepEqual(assumption.diagram.starts, [4]);
+  assert.deepEqual(assumption.diagram.runIndices, [1]);
+  assert.deepEqual(assumption.diagram.blockedOffsets, []);
+  assert.match(assumption.text, /后面只剩 6 格/);
+  assert.equal(clash.diagram.view, "hypothesis");
+  assert.deepEqual(clash.diagram.runIndices, [1, 2, 3, 4]);
+  assert.deepEqual(clash.diagram.runs.slice(2).map(run => run.minStart), [9, 11, 13]);
+  assert.deepEqual(clash.diagram.blockedOffsets, [9]);
+  assert.match(clash.text, /恰好也要 6 格，只能紧排。第 3 段会盖住第 10 格的叉号/);
+  assert.equal(fixed.diagram.view, "fixed");
+  assert.deepEqual(fixed.diagram.runIndices, [1]);
+  assert.match(fixed.text, /只能从第 4 格开始/);
 });
 
 test("seals a uniquely identifiable complete run and packs the remaining exact-length side", () => {

@@ -173,9 +173,149 @@ function explainExcludedStart(clue, marks, ordinal, start) {
   return null;
 }
 
+function packedWidth(clue) {
+  return clue.reduce((sum, size) => sum + size, Math.max(0, clue.length - 1));
+}
+
+function forcedTrial(clue, length, marks, focusRun, start, runs) {
+  const focusLength = clue[focusRun];
+  const before = clue.slice(0, focusRun);
+  const after = clue.slice(focusRun + 1);
+  const afterStart = start + focusLength + 1;
+  const prefixTight = before.length > 0 && start - 1 === packedWidth(before);
+  const suffixTight = after.length > 0 && length - afterStart === packedWidth(after);
+  const tried = runs.map(run => ({ ...run }));
+  const visible = [];
+  const provedEmpty = [];
+  const add = (ordinal, position) => {
+    tried[ordinal] = { length: clue[ordinal], minStart: position, maxStart: position };
+    visible.push(ordinal);
+  };
+  const fillSide = (first, sizes, position) => {
+    sizes.forEach((size, i) => {
+      add(first + i, position);
+      position += size + 1;
+      if (i + 1 < sizes.length) provedEmpty.push(position - 1);
+    });
+  };
+  if (prefixTight) fillSide(0, before, 0);
+  add(focusRun, start);
+  if (suffixTight) fillSide(focusRun + 1, after, afterStart);
+  if (start) provedEmpty.push(start - 1);
+  if (start + focusLength < length) provedEmpty.push(start + focusLength);
+  const blocked = [];
+  for (const ordinal of visible) {
+    const run = tried[ordinal];
+    for (let i = run.minStart; i < run.minStart + run.length; i += 1) {
+      if (marks[i] === CROSS) blocked.push({ offset: i, ordinal });
+    }
+  }
+  const filledGap = provedEmpty.find(offset => marks[offset] === FILL);
+  const conflict = blocked[0] ?? (filledGap === undefined ? null : { offset: filledGap, ordinal: null });
+  if (!conflict) return null;
+  return { tried, visible, prefixTight, suffixTight, conflict };
+}
+
+// On a nearly full line the clue lengths give a short list of possible starts.
+// An alternative is disproved visually only when it forces a specific clash.
+function fixedStartSteps(line, move, marks) {
+  const { clue, length, cells } = line;
+  const { focusRun, runs } = move;
+  if (focusRun === null) return null;
+  const run = runs[focusRun];
+  const minimum = packedWidth(clue);
+  const spare = length - minimum;
+  if (run.minStart !== run.maxStart || spare < 1 || spare > 2) return null;
+
+  const before = clue.slice(0, focusRun);
+  const first = before.length ? packedWidth(before) + 1 : 0;
+  const last = first + spare;
+  const alternatives = [];
+  for (let start = first; start <= last; start += 1) {
+    if (start === run.minStart) continue;
+    const trial = forcedTrial(clue, length, marks, focusRun, start, runs);
+    if (!trial) return null;
+    alternatives.push({ start, ...trial });
+  }
+  if (!alternatives.length) return null;
+
+  const total = clue.reduce((sum, size) => sum + size, 0);
+  const gaps = clue.length - 1;
+  const reserve = before.length ? `前面的段与间隔至少占 ${first} 格。` : "这段在最前面。";
+  const base = [
+    {
+      text: `各段共 ${total} 格，再留 ${gaps} 个间隔，需要 ${minimum} 格。全线只多 ${spare} 格。`,
+      highlights: cells, diagram: { view: "marks", focusRun },
+    },
+    {
+      text: `${reserve}算上余量，这段只能从第 ${first + 1} 至 ${last + 1} 格起。`,
+      highlights: cells.slice(first, last + 1),
+      diagram: {
+        view: "marks", focusRun,
+        annotations: [
+          ...(first ? [labelRange("bound", "给前段和间隔预留", 0, first - 1)] : []),
+          labelRange("bound", "起点范围", first, last),
+        ],
+      },
+    },
+  ];
+  const cases = alternatives.flatMap(({ start, tried, visible, prefixTight, suffixTight, conflict }) => {
+    const { offset, ordinal } = conflict;
+    const front = ordinal !== null && ordinal < focusRun && prefixTight;
+    const tail = ordinal !== null && ordinal > focusRun && suffixTight;
+    const collision = ordinal === null ?
+      `第 ${offset + 1} 格本应留空，却已有填色。` :
+      `第 ${ordinal + 1} 段会盖住第 ${offset + 1} 格的叉号。`;
+    const side = front ? before : tail ? clue.slice(focusRun + 1) : [];
+    const sideWidth = packedWidth(side);
+    const gap = front ? start - 1 : start + run.length;
+    const sideName = front ? "前面" : "后面";
+    const steps = [];
+    if (side.length) {
+      steps.push({
+        text: `试从第 ${start + 1} 格起。给这一段留一个间隔后，${sideName}只剩 ${sideWidth} 格。`,
+        highlights: cells.slice(start, start + run.length),
+        diagram: {
+          view: "hypothesis", runs: tried, runIndices: [focusRun], focusRun, starts: [start], blockedOffsets: [],
+          annotations: [
+            labelRange("run", `试摆 ${run.length} 格`, start, start + run.length - 1),
+            labelRange("gap", "留一格", gap),
+            labelRange("bound", `余 ${sideWidth} 格`, front ? 0 : gap + 1, front ? gap - 1 : length - 1),
+          ],
+        },
+      });
+    }
+    const annotations = packingAnnotations(tried, visible, true, [], marks);
+    annotations.push(labelRange("bound", "试放起点", start), labelRange("blocked", ordinal === null ? "撞到填色" : "撞到叉号", offset));
+    const setup = side.length ? `${sideName}的段和间隔恰好也要 ${sideWidth} 格，只能紧排。` : `试从第 ${start + 1} 格起。`;
+    steps.push({
+      text: `${setup}${collision}因此排除。`,
+      highlights: [cells[offset]],
+      diagram: {
+        view: "hypothesis", runs: tried, runIndices: visible, focusRun, starts: [start],
+        blockedOffsets: [offset], annotations,
+      },
+    });
+    return steps;
+  });
+  const fixed = {
+    text: `其余起点都被排除，所以第 ${focusRun + 1} 段只能从第 ${run.minStart + 1} 格开始。`,
+    highlights: cells.slice(run.minStart, run.minStart + run.length),
+    diagram: {
+      view: "fixed", runs, runIndices: [focusRun], focusRun,
+      annotations: [labelRange("run", "唯一位置", run.minStart, run.minStart + run.length - 1)],
+    },
+  };
+  return [...base, ...cases, fixed];
+}
+
 function boundsSteps(line, move, marks, targetOffset) {
   const { packing, runs, focusRun, constrained } = move;
   if (!packing) return [];
+  if (move.technique !== "separate-runs") {
+    const fixedProof = fixedStartSteps(line, move, marks);
+    if (fixedProof) return fixedProof;
+  }
   const { left, right, relaxed } = packing;
   const { cells, axis } = line;
   const ordinals = focusRun === null ? runs.map((_, index) => index) :
