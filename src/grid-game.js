@@ -1,8 +1,8 @@
 export const MARKS = { fill: 1, cross: 2, erase: 0 };
 export const MARK_NAMES = ["空白", "已填充", "已标叉"];
 
-const TOUCH_HOLD_MS = 400;
-const TOUCH_SLOP_PX = 8;
+const HOLD_MS = 400;
+const HOLD_SLOP_PX = 8;
 
 export class GridGame extends HTMLElement {
   listenForGridInput() {
@@ -19,6 +19,7 @@ export class GridGame extends HTMLElement {
     this.grid = this.querySelector('[role="grid"]');
     this.cells = [...this.grid.querySelectorAll("[data-cell]")];
     this.strokeCount = this.querySelector(".ng-stroke-count");
+    this.strokeCountHome = this.strokeCount.parentElement;
     this.focusIndex = 0;
   }
 
@@ -35,6 +36,7 @@ export class GridGame extends HTMLElement {
     event.preventDefault();
     const index = Number(cell.dataset.cell);
     const touch = event.pointerType === "touch";
+    const mouseHold = this.pointerOptions?.mouseHold && event.pointerType === "mouse" && event.button === 0;
     const mark = touch ? MARKS.fill : event.button === 2 ? MARKS.cross : MARKS[this.tool];
     const stroke = this.stroke = {
       pointer: event.pointerId,
@@ -51,13 +53,13 @@ export class GridGame extends HTMLElement {
     };
     this.focusCell(index);
     this.setPointerCapture(event.pointerId);
-    if (touch) {
+    if (touch || mouseHold) {
       stroke.hold = setTimeout(() => {
         if (this.stroke !== stroke || stroke.moved) return;
         stroke.hold = null;
         stroke.mark = this.board[index] === MARKS.cross ? MARKS.erase : MARKS.cross;
         this.paint();
-      }, TOUCH_HOLD_MS);
+      }, HOLD_MS);
     }
     this.paint();
   };
@@ -68,7 +70,7 @@ export class GridGame extends HTMLElement {
     const dx = Math.abs(event.clientX - stroke.x);
     const dy = Math.abs(event.clientY - stroke.y);
     if (stroke.touch && !stroke.moved) {
-      if (Math.hypot(dx, dy) <= TOUCH_SLOP_PX) return;
+      if (Math.hypot(dx, dy) <= HOLD_SLOP_PX) return;
       stroke.moved = true;
       clearTimeout(stroke.hold);
       stroke.hold = null;
@@ -83,7 +85,14 @@ export class GridGame extends HTMLElement {
     const startColumn = stroke.start % size;
     const axis = stroke.axis ?? (dx >= dy ? "row" : "column");
     const end = axis === "row" ? startRow * size + column : row * size + startColumn;
-    if (end === stroke.end) return;
+    if (stroke.hold !== null && (end !== stroke.start || Math.hypot(dx, dy) > HOLD_SLOP_PX)) {
+      clearTimeout(stroke.hold);
+      stroke.hold = null;
+    }
+    if (end === stroke.end) {
+      this.positionStrokeCount(event);
+      return;
+    }
 
     stroke.axis = axis;
     stroke.end = end;
@@ -93,8 +102,48 @@ export class GridGame extends HTMLElement {
     stroke.indices = Array.from({ length: count }, (_, offset) => first + offset * stride);
     this.strokeCount.hidden = count < 2;
     this.strokeCount.textContent = count > 1 ? `${count} 格` : "";
+    this.updateStrokeSpan(axis, first, count, size);
+    this.positionStrokeCount(event);
     this.paint();
   };
+
+  updateStrokeSpan(axis, first, count, size) {
+    if (!this.pointerOptions?.floatingCount) return;
+    const active = count > 1;
+    this.grid.toggleAttribute("data-stroke-span", active);
+    if (!active) return;
+    const percent = cells => `${cells * 100 / size}%`;
+    this.grid.style.setProperty("--ng-span-x", percent(first % size));
+    this.grid.style.setProperty("--ng-span-y", percent(Math.floor(first / size)));
+    this.grid.style.setProperty("--ng-span-width", percent(axis === "row" ? count : 1));
+    this.grid.style.setProperty("--ng-span-height", percent(axis === "column" ? count : 1));
+  }
+
+  positionStrokeCount(event) {
+    const badge = this.strokeCount;
+    if (!this.pointerOptions?.floatingCount || badge.hidden) return;
+    const { body, documentElement, defaultView } = this.ownerDocument;
+    if (badge.parentElement !== body) {
+      badge.classList.add("ng-floating-stroke-count");
+      body.append(badge);
+    }
+    const viewport = defaultView.visualViewport;
+    const left = viewport?.offsetLeft ?? 0;
+    const top = viewport?.offsetTop ?? 0;
+    const right = left + (viewport?.width ?? documentElement.clientWidth);
+    const bottom = top + (viewport?.height ?? documentElement.clientHeight);
+    const { width, height } = badge.getBoundingClientRect();
+    const offset = this.stroke.touch ? 36 : 14;
+    const margin = 4;
+    const x = Math.max(left + margin, Math.min(event.clientX - width / 2, right - width - margin));
+    const above = event.clientY - height - offset;
+    const y = Math.max(top + margin, Math.min(
+      above >= top + margin ? above : event.clientY + offset,
+      bottom - height - margin,
+    ));
+    badge.style.left = `${x}px`;
+    badge.style.top = `${y}px`;
+  }
 
   finishStroke = event => {
     if (!this.stroke || (event && this.stroke.pointer !== event.pointerId)) return;
@@ -105,6 +154,13 @@ export class GridGame extends HTMLElement {
     this.stroke = null;
     this.strokeCount.hidden = true;
     this.strokeCount.textContent = "";
+    if (this.pointerOptions?.floatingCount) {
+      this.grid.removeAttribute("data-stroke-span");
+      if (this.strokeCount.parentElement !== this.strokeCountHome) {
+        this.strokeCount.classList.remove("ng-floating-stroke-count");
+        this.strokeCountHome.append(this.strokeCount);
+      }
+    }
     if (this.hasPointerCapture(pointer)) this.releasePointerCapture(pointer);
     if (!released) {
       this.paint();

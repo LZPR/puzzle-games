@@ -28,6 +28,8 @@ function validPuzzle(puzzle) {
 }
 
 class NonogramGame extends GridGame {
+  pointerOptions = { mouseHold: true, floatingCount: true };
+
   connectedCallback() {
     if (!this.initialized) {
       this.initialized = true;
@@ -132,6 +134,7 @@ class NonogramGame extends GridGame {
 
   draw() {
     const { rows, columns } = cluesFor(this.puzzle);
+    this.clueGroups = { rows, columns };
     const { size } = this.puzzle;
     const header = Math.max(3, ...rows.map(clue => clue.length), ...columns.map(clue => clue.length));
     this.style.setProperty("--size", size);
@@ -145,7 +148,7 @@ class NonogramGame extends GridGame {
     this.innerHTML = `
       <div class="ng-corner" aria-hidden="true">
         <span class="ng-motif">${"010111010".split("").map(pixel => `<i class="ng-pixel ng-pixel--${pixel}"></i>`).join("")}</span>
-        <span class="ng-stroke-count" hidden></span>
+        <span class="ng-stroke-count" aria-hidden="true" hidden></span>
       </div>
       <div class="ng-columns">${clues(columns, "column")}</div>
       <div class="ng-rows">${clues(rows, "row")}</div>
@@ -156,10 +159,29 @@ class NonogramGame extends GridGame {
         }).join("")}</div>`).join("")}
       </div>`;
     this.bindGrid();
-    this.paint();
+    this.paint(false);
   }
 
-  paint() {
+  paintClues(animate) {
+    const actual = cluesFor({
+      size: this.puzzle.size,
+      solution: this.board.map(mark => Number(mark === MARKS.fill)),
+    });
+    for (const [axis, name] of [["rows", "行"], ["columns", "列"]]) {
+      this.querySelectorAll(`.ng-${axis} .ng-clue`).forEach((clue, index) => {
+        const expected = this.clueGroups[axis][index];
+        const runs = actual[axis][index];
+        const matched = expected.length === runs.length && expected.every((run, i) => run === runs[i]);
+        if (clue.hasAttribute("data-matched") === matched) return;
+        clue.toggleAttribute("data-matched", matched);
+        clue.toggleAttribute("data-animate-match", matched && animate);
+        const label = `第 ${index + 1} ${name}提示：${expected.join("、")}`;
+        clue.setAttribute("aria-label", matched ? `${label}，已匹配` : label);
+      });
+    }
+  }
+
+  paint(animateClues = true) {
     const { size } = this.puzzle;
     const marks = this.displayedBoard();
     this.cells.forEach((cell, index) => {
@@ -169,6 +191,7 @@ class NonogramGame extends GridGame {
       cell.classList.toggle("ng-error", this.mistakes.has(index));
       cell.setAttribute("aria-label", `第 ${row + 1} 行，第 ${column + 1} 列，${MARK_NAMES[marks[index]]}`);
     });
+    if (!this.stroke) this.paintClues(animateClues);
     this.toggleAttribute("data-won", this.won);
   }
 

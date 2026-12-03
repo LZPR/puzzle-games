@@ -161,3 +161,82 @@ test("cancelled touches cannot mark a board or change a subsequent stroke", ({ m
   assert.deepEqual(marked(game.displayedBoard(), 2), []);
   assert.equal(game.moves, 0);
 });
+
+test("only enabled boards switch a stationary left mouse press from the tool to cross", ({ mock }) => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const game = setup();
+  game.pointerOptions = { mouseHold: true };
+  game.tool = "erase";
+  const mouse = (type, row, column, extra = {}) => pointer(type, row, column, { pointerType: "mouse", ...extra });
+
+  game.board[7] = 1;
+  game.startStroke(mouse("pointerdown", 1, 2));
+  game.finishStroke(mouse("pointerup", 1, 2));
+  assert.equal(game.board[7], 0);
+
+  game.startStroke(mouse("pointerdown", 1, 2));
+  mock.timers.tick(400);
+  assert.equal(game.displayedBoard()[7], 2);
+  game.finishStroke(mouse("pointerup", 1, 4));
+  assert.deepEqual(marked(game.board, 2), [7, 8, 9]);
+
+  game.startStroke(mouse("pointerdown", 1, 2));
+  mock.timers.tick(400);
+  game.finishStroke(mouse("pointerup", 1, 3));
+  assert.deepEqual(marked(game.board, 2), [9]);
+
+  game.tool = "fill";
+  game.startStroke(mouse("pointerdown", 2, 1));
+  game.moveStroke(mouse("pointermove", 2, 3));
+  mock.timers.tick(400);
+  game.finishStroke(mouse("pointerup", 2, 3));
+  assert.deepEqual(marked(game.board), [11, 12, 13]);
+
+  const unchangedGame = setup();
+  unchangedGame.startStroke(mouse("pointerdown", 1, 2));
+  mock.timers.tick(400);
+  unchangedGame.finishStroke(mouse("pointerup", 1, 2));
+  assert.equal(unchangedGame.board[7], 1);
+  unchangedGame.startStroke(mouse("pointerdown", 1, 2, { button: 2 }));
+  mock.timers.tick(400);
+  unchangedGame.finishStroke(mouse("pointerup", 1, 2, { button: 2 }));
+  assert.equal(unchangedGame.board[7], 2);
+});
+
+test("floating counter follows the pointer even when the selected span stays the same", () => {
+  const game = setup();
+  const parent = () => ({ append(badge) { badge.parentElement = this; } });
+  const home = parent();
+  const body = parent();
+  game.pointerOptions = { floatingCount: true };
+  game.strokeCountHome = home;
+  Object.assign(game.strokeCount, {
+    parentElement: home,
+    style: {},
+    classList: { add() {}, remove() {} },
+    getBoundingClientRect: () => ({ width: 25, height: 20 }),
+  });
+  game.ownerDocument = {
+    body,
+    documentElement: { clientWidth: 300, clientHeight: 200 },
+    defaultView: {},
+  };
+  const span = {};
+  game.grid.toggleAttribute = (_, value) => { span.active = value; };
+  game.grid.removeAttribute = () => { span.active = false; };
+  game.grid.style = { setProperty: (name, value) => { span[name] = value; } };
+
+  game.board[12] = 1;
+  game.startStroke(pointer("pointerdown", 2, 1));
+  game.moveStroke(pointer("pointermove", 2, 3));
+  assert.equal(game.strokeCount.textContent, "3 格");
+  assert.equal(game.strokeCount.parentElement, body);
+  assert.equal(span["--ng-span-width"], "60%");
+  assert.equal(span.active, true);
+  assert.equal(game.strokeCount.style.left, "122.5px");
+  game.moveStroke(pointer("pointermove", 2, 3, { clientX: 137 }));
+  assert.equal(game.strokeCount.style.left, "124.5px");
+  game.finishStroke(pointer("pointercancel", 2, 3));
+  assert.equal(game.strokeCount.parentElement, home);
+  assert.equal(span.active, false);
+});
