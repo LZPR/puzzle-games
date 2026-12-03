@@ -314,12 +314,13 @@ function stepFor(line, move, marks, evidence, columnCount) {
       proof = "线索为 0，整条线都要留空。填一格就会多出一段。";
       proofDiagram = { view: "marks", annotations: [labelRange("gap", "整条线留空", 0, length - 1)] };
       break;
-    case "completed-line":
+    case "completed-line": {
       proof = `这条线需要的 ${total} 个格子已填齐。再填一格就会超过总数。`;
-      proofDiagram = { view: "marks", annotations: [
-        labelRange("run", `已填齐 ${total} 格`, marks.indexOf(FILL), marks.lastIndexOf(FILL)),
-      ] };
+      const filled = marks.reduce((mask, value, i) => value === FILL ? mask | (1 << i) : mask, 0);
+      proofDiagram = { view: "marks", annotations: runsIn(filled, length).map(run =>
+        labelRange("run", `已填 ${run.length} 格`, run.minStart, run.minStart + run.length - 1)) };
       break;
+    }
     case "packed-line":
       if (move.anchor) {
         const { first, end, ordinal } = move.anchor;

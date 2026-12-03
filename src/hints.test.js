@@ -31,6 +31,20 @@ test("explains crossing the rest of a completed line", () => {
   assert.match(hint.reasonSteps[1].text, /超过总数/);
 });
 
+test("completed-line annotations cover each filled run without crossing its gaps", () => {
+  const clues = {
+    rows: [[1, 2], [1], [1], [1], [1]],
+    columns: [[2], [1], [1], [1, 1], [1]],
+  };
+  const board = [1, 0, 0, 1, 1, ...Array(20).fill(0)];
+  const hint = findHint(clues, board);
+  assert.equal(hint.technique, "completed-line");
+  assert.deepEqual(hint.reasonSteps[1].diagram.annotations, [
+    { kind: "run", label: "已填 1 格", from: 0, to: 0 },
+    { kind: "run", label: "已填 2 格", from: 3, to: 4 },
+  ]);
+});
+
 test("finds contradictions in a line and in implications between lines", () => {
   const clues = { rows: [[1], [1]], columns: [[1], [1]] };
   const direct = findHint(clues, [1, 1, 0, 0]);
