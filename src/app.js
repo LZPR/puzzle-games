@@ -1,5 +1,7 @@
 import './nonogram.js';
 import './lits.js';
+import { techniques } from './nonogram-techniques.js';
+import { TECHNIQUES } from './human.js';
 
 const games = new Map([
   ['nonogram', {
@@ -97,6 +99,36 @@ const button = (command, label, style = '') =>
 const toolButton = (command, label, style = '') =>
   `<button type="button" class="button tool-button ${style}" data-command="${command}" aria-pressed="${command === 'fill'}">${icon(command, 22)}<span>${label}</span></button>`;
 
+const diagramNames = { '#': '填色', x: '标叉', '.': '待定' };
+
+function diagramStrip(marks, { accents = [], label = '', variant = '' } = {}) {
+  const names = variant ? { ...diagramNames, '.': '不在范围内', '#': variant === 'coverage' ? '可能覆盖' : '该段覆盖' } : diagramNames;
+  return `<div class="hint-strip${variant ? ` hint-strip--${variant}` : ''}" role="img" aria-label="${label}${marks.map(mark => names[mark]).join('、')}">
+    ${marks.map((mark, index) => `<i${mark === '#' ? ' data-filled' : ''}${mark === 'x' ? ' data-crossed' : ''}${accents.includes(index) ? ' data-forced' : ''}></i>`).join('')}
+  </div>`;
+}
+
+function techniqueGuideMarkup() {
+  return `<section class="technique-guide" aria-labelledby="technique-guide-title">
+    <h3 id="technique-guide-title">数织技巧图鉴</h3>
+    <p>例图中的紫色格是填色，叉号是留空，橙框标出新推出来的格子。</p>
+    ${Object.entries(techniques).map(([id, technique]) => {
+      const before = [...technique.before];
+      const after = [...technique.after];
+      const accents = after.flatMap((mark, i) => mark !== before[i] ? [i] : []);
+      return `<details data-technique="${id}">
+        <summary>${TECHNIQUES[id].title}</summary>
+        <p class="technique-clue">线索 ${technique.clue}</p>
+        <div class="technique-example">
+          <span>推理前</span>${diagramStrip(before, { label: '推理前，' })}
+          <span>推理后</span>${diagramStrip(after, { accents, label: '推理后，' })}
+        </div>
+        <p>${technique.explanation}</p>
+      </details>`;
+    }).join('')}
+  </section>`;
+}
+
 class PuzzleArcade extends HTMLElement {
   connectedCallback() {
     this.addEventListener('click', this.handleClick);
@@ -141,6 +173,7 @@ class PuzzleArcade extends HTMLElement {
       <footer class="site-footer"><span>方块街机</span><i aria-hidden="true"></i><span>PUZZLE ARCADE</span></footer>
     `;
     this.board = game ? this.querySelector(game.element) : null;
+    this.querySelector('dialog')?.addEventListener('close', this.returnFromHelp);
   }
 
   gameMarkup(game, route) {
@@ -157,7 +190,7 @@ class PuzzleArcade extends HTMLElement {
         <div class="game-layout">
           <section class="panel game-panel" aria-labelledby="board-title">
             <div class="game-panel-header">
-              <div class="panel-title"><span class="panel-lights" aria-hidden="true"><i></i><i></i><i></i></span><h2 id="board-title">${game.title}棋盘</h2></div>
+              <div class="panel-title"><span class="panel-lights" aria-hidden="true"><i></i><i></i><i></i></span><div><h2 id="board-title">${game.title}棋盘</h2>${hasHints ? '<p class="board-rating" data-status="board-rating"></p>' : ''}</div></div>
               <div class="board-header-actions">
                 <span class="puzzle-label" data-status="puzzle">自由挑战</span>
                 ${hasHints ? `<button type="button" class="button yellow hint-button" data-action="hint" aria-expanded="false" aria-controls="hint-card" disabled>${icon('help', 16)}<span>提示</span></button>` : ''}
@@ -166,7 +199,7 @@ class PuzzleArcade extends HTMLElement {
             <div class="board-body"><${game.element}></${game.element}></div>
             ${hasHints ? `<section class="hint-card" id="hint-card" aria-labelledby="hint-title" hidden>
               <div class="hint-heading"><h3 id="hint-title" tabindex="-1"></h3><button type="button" class="button hint-close" data-action="hint-close" aria-label="关闭提示">${icon('cross', 16)}</button></div>
-              <div class="hint-content"><p class="hint-step-label"></p><p class="hint-text" aria-live="polite"></p><div class="hint-placements"></div></div>
+              <div class="hint-content"><p class="hint-step-label"></p><p class="hint-text" aria-live="polite"></p><div class="hint-placements"></div><button type="button" class="hint-guide-link" data-action="hint-guide" hidden></button></div>
               <div class="hint-actions">
                 <button type="button" class="button" data-action="hint-prev">上一步</button>
                 <button type="button" class="button yellow" data-action="hint-next">下一步</button>
@@ -230,17 +263,20 @@ class PuzzleArcade extends HTMLElement {
           </aside>
         </div>
       </main>
-      <dialog class="panel" aria-labelledby="help-title">
-        <h2 id="help-title">游戏玩法</h2>
+      <dialog class="panel${hasHints ? ' nonogram-help' : ''}" aria-labelledby="help-title">
+        ${hasHints ?
+          '<div class="help-head"><h2 id="help-title">游戏玩法</h2><form method="dialog"><button class="button lavender" data-help-close>开始游戏</button></form></div>' :
+          '<h2 id="help-title">游戏玩法</h2>'}
         <ol>
           ${game.help.map(step => `<li>${step}</li>`).join('')}
           <li>触屏轻点或直接拖动可填充，长按再松手或拖动可标叉。起点已有相同标记时，这次操作会擦除当前格或整条线段。操作面板里的绘制工具适用于鼠标和键盘。</li>
         </ol>
+        ${hasHints ? `<p class="rating-help">难度系数来自从空盘开始的模拟推理。推理轮数和技巧权重按棋盘尺寸折算，使用求解器辅助会增加系数。低于 3.60 为简单，3.60 至 5.59 为中等，5.60 起为困难。</p>${techniqueGuideMarkup()}` : ''}
         ${game.shapes ? `<p class="shape-help">${game.shapeHelp}</p>
         <ul class="shape-guide" aria-label="四格形状">
           ${game.shapes.map(([label, pixels]) => `<li data-shape="${label}">${sprite(pixels, 'shape-pixels')}<strong>${label}</strong></li>`).join('')}
         </ul>` : ''}
-        <form method="dialog"><button class="button lavender">开始游戏</button></form>
+        ${hasHints ? '' : '<form method="dialog"><button class="button lavender" data-help-close>开始游戏</button></form>'}
       </dialog>
     `;
   }
@@ -283,13 +319,14 @@ class PuzzleArcade extends HTMLElement {
       if (button.hidden || button.disabled) this.querySelector('#hint-title').focus();
     }
     if (action === 'hint-apply') this.board.applyHint();
+    if (action === 'hint-guide') this.openHelp(button, this.hint?.technique);
     if (action === 'sound') {
       this.soundEnabled = !this.soundEnabled;
       button.innerHTML = icon(this.soundEnabled ? 'sound' : 'mute', 19);
       button.setAttribute('aria-pressed', this.soundEnabled);
       this.playSound();
     }
-    if (action === 'help') this.querySelector('dialog').showModal();
+    if (action === 'help') this.openHelp(button);
     if (action === 'new') {
       const size = Number(this.querySelector('[data-setting="size"]').value);
       const difficulty = this.querySelector('[data-setting="difficulty"]').value;
@@ -300,6 +337,26 @@ class PuzzleArcade extends HTMLElement {
       this.board?.command(command);
       this.playSound(command === 'check' ? 600 : 460);
     }
+  };
+
+  openHelp(opener, technique) {
+    const dialog = this.querySelector('dialog');
+    const entry = Array.from(dialog.querySelectorAll('[data-technique]')).find(item => item.dataset.technique === technique);
+    this.helpOpener = opener;
+    dialog.querySelector('[data-help-close]').textContent = entry ? '返回提示' : '开始游戏';
+    dialog.showModal();
+    dialog.scrollTop = 0;
+    if (entry) {
+      entry.open = true;
+      const summary = entry.querySelector('summary');
+      summary.focus({ preventScroll: true });
+      summary.scrollIntoView({ block: 'start' });
+    }
+  }
+
+  returnFromHelp = () => {
+    if (this.helpOpener?.isConnected && !this.helpOpener.hidden) this.helpOpener.focus();
+    this.helpOpener = null;
   };
 
   handleHintDismissed = () => this.closeHint();
@@ -331,7 +388,9 @@ class PuzzleArcade extends HTMLElement {
     card.querySelector('.hint-text').textContent = steps[this.hintStep].text;
     const placements = card.querySelector('.hint-placements');
     placements.replaceChildren();
-    if (this.hintStep > 0 && !final && hint.placements?.length) {
+    if (this.hintStep > 0 && !final && hint.diagram && hint.technique !== 'solver-fallback') {
+      placements.innerHTML = this.humanHintDiagram(hint, steps[this.hintStep].highlights ?? []);
+    } else if (this.hintStep > 0 && !final && hint.placements?.length && hint.technique === 'solver-fallback') {
       const samples = hint.placements.slice(0, 4);
       const caption = document.createElement('p');
       caption.textContent = samples.length < hint.placementCount
@@ -351,7 +410,7 @@ class PuzzleArcade extends HTMLElement {
           const square = document.createElement('i');
           const filled = Boolean(mask & (1 << i));
           square.toggleAttribute('data-filled', filled);
-          const forced = showOverlap && hint.forcedOffsets.includes(i);
+          const forced = showOverlap && hint.forcedOffsets?.includes(i);
           square.toggleAttribute('data-forced', forced);
           strip.append(square);
           description.push((forced ? '必须' : '') + (filled ? '填色' : '留空'));
@@ -360,6 +419,10 @@ class PuzzleArcade extends HTMLElement {
         placements.append(strip);
       }
     }
+    const guide = card.querySelector('[data-action="hint-guide"]');
+    const technique = Object.hasOwn(techniques, hint.technique) ? TECHNIQUES[hint.technique] : null;
+    guide.hidden = !technique;
+    if (technique) guide.textContent = `图鉴 · ${technique.title}`;
     card.querySelector('[data-action="hint-prev"]').hidden = this.hintStep === 0;
     card.querySelector('[data-action="hint-next"]').hidden = final;
     card.querySelector('[data-action="hint-apply"]').hidden = !final || hint.status !== 'step';
@@ -367,11 +430,42 @@ class PuzzleArcade extends HTMLElement {
     this.board.highlightHint(this.hintStep, final);
   }
 
+  humanHintDiagram(hint, highlights) {
+    const { cells, marks, runs, focusRun } = hint.diagram;
+    const labels = ['.', '#', 'x'];
+    const accents = cells.flatMap((cell, i) => highlights.includes(cell) ? [i] : []);
+    const direction = hint.axis === 'column' ? '<p>图中从左到右对应棋盘从上到下。</p>' : '';
+    const row = (label, pixels, selected, variant) =>
+      `<div class="hint-diagram-row"><span>${label}</span>${diagramStrip(pixels, { label: `${label}，`, accents: selected, variant })}</div>`;
+    const existing = row('当前格子', marks.map(mark => labels[mark]), accents);
+    const run = runs[focusRun];
+    if (['run-overlap', 'extend-run'].includes(hint.technique) && run) {
+      const fromStart = start => cells.map((_, i) => i >= start && i < start + run.length ? '#' : '.');
+      return direction + existing + row('最早起点', fromStart(run.minStart), accents, 'position') +
+        row('最晚起点', fromStart(run.maxStart), accents, 'position');
+    }
+    if (hint.technique === 'packed-line') {
+      const packed = cells.map((_, i) => runs.some(group => i >= group.minStart && i < group.minStart + group.length) ? '#' : 'x');
+      return direction + existing + row('排满后的段与间隔', packed, []);
+    }
+    if (hint.technique === 'run-fitting' || hint.technique === 'separate-runs') {
+      const range = (group, index) => {
+        const pixels = cells.map((_, i) => i >= group.minStart && i < group.maxStart + group.length ? '#' : '.');
+        return row(`第 ${index + 1} 段可能覆盖的范围`, pixels, [], 'coverage');
+      };
+      const ranges = hint.technique === 'separate-runs' && run
+        ? runs.slice(focusRun, focusRun + 2).map((group, i) => range(group, focusRun + i))
+        : runs.map(range);
+      return direction + existing + ranges.join('');
+    }
+    return direction + existing;
+  }
+
   updateState = ({ detail }) => {
     const status = name => this.querySelector(`[data-status="${name}"]`);
     const game = this.activeGame;
     if (!game || !status('time')) return;
-    const { elapsed = 0, moves = 0, size, difficulty, generating, tool, canUndo, canRedo, won, filled = 0, total = 0, message = '' } = detail;
+    const { elapsed = 0, moves = 0, size, difficulty, score, generating, tool, canUndo, canRedo, won, filled = 0, total = 0, message = '' } = detail;
     const time = Math.max(0, Math.floor(elapsed));
     const pad = value => String(value).padStart(2, '0');
     if (this.previousMoves !== undefined && this.previousMoves !== moves && moves > 0) this.playSound(420);
@@ -380,6 +474,9 @@ class PuzzleArcade extends HTMLElement {
     status('moves').textContent = moves;
     const difficultyName = game.difficulties[difficulty];
     status('size').textContent = size ? `${size} × ${size}${difficultyName ? ` · ${difficultyName}` : ''}` : '';
+    const rating = status('board-rating');
+    if (rating) rating.textContent = generating || !difficultyName || !total ? '' :
+      `${difficultyName} · 系数 ${Number.isFinite(score) ? score.toFixed(2) : '—'}`;
     status('puzzle').textContent = generating ? '生成中…' : won ? '解题成功' : '自由挑战';
     this.querySelector('.game-panel').toggleAttribute('data-solved', won);
     status('progress-label').textContent = `${filled} / ${total}`;

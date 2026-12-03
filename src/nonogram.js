@@ -1,6 +1,6 @@
 import { GridGame, MARK_NAMES, MARKS } from "./grid-game.js";
 import { cluesFor, matches, PUZZLES } from "./puzzles.js";
-import { findHint } from "./hints.js";
+import { findHint, ratePuzzle } from "./hints.js";
 
 const SAVE_KEY = "nonogram-progress-v1";
 const DEFAULT_SIZE = 10;
@@ -66,7 +66,13 @@ class NonogramGame extends GridGame {
   load(puzzle, puzzleIndex, saved) {
     this.dismissHint(true);
     this.puzzleIndex = puzzleIndex;
-    this.puzzle = puzzle;
+    // Regrade saved boards from their original clues, including pre-rating saves.
+    if (saved) {
+      const { difficulty, score } = ratePuzzle(cluesFor(puzzle));
+      this.puzzle = { ...puzzle, difficulty, score };
+    } else {
+      this.puzzle = puzzle;
+    }
     const { size, id } = this.puzzle;
     const resume = saved?.puzzle === id ? saved : null;
     this.board = validBoard(resume?.board, size) ? resume.board : Array(size ** 2).fill(0);
@@ -286,6 +292,7 @@ class NonogramGame extends GridGame {
     const detail = {
       size: this.request?.size ?? this.puzzle?.size ?? DEFAULT_SIZE,
       difficulty: this.request?.difficulty ?? this.puzzle?.difficulty ?? DEFAULT_DIFFICULTY,
+      score: this.request ? null : this.puzzle?.score ?? null,
       generating: Boolean(this.request),
       elapsed,
       moves: this.moves ?? 0,
