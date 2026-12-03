@@ -33,6 +33,11 @@ function domainsFor(size) {
   return domainTables.get(size);
 }
 
+export function linePlacements(size, clues) {
+  const key = clues.reduce((value, run) => (value << 4) | run, 0);
+  return domainsFor(size).get(key) ?? [];
+}
+
 function transpose(rows, size) {
   const columns = Array(size).fill(0);
   for (let row = 0; row < size; row += 1) {
