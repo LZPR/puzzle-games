@@ -9,7 +9,7 @@ function result(status, title, details = {}) {
   const reasonSteps = details.reasonSteps ?? [];
   return {
     status, title, axis: null, lineIndex: null, index: null, mark: null,
-    highlights: [], placements: [], placementCount: 0,
+    highlights: [], placements: [], placementCount: 0, changes: [],
     explanation: reasonSteps.map(step => step.text).join(""),
     ...details, reasonSteps,
   };
@@ -42,11 +42,15 @@ function buildLines(groups, axis, rowCount, columnCount) {
 }
 
 function inspect(line, board) {
+  return inspectMarks(line, marksFrom(line, board));
+}
+
+function inspectMarks(line, marks) {
   let filled = 0;
   let crossed = 0;
-  line.cells.forEach((index, offset) => {
-    if (board[index] === FILL) filled |= 1 << offset;
-    if (board[index] === CROSS) crossed |= 1 << offset;
+  marks.forEach((mark, offset) => {
+    if (mark === FILL) filled |= 1 << offset;
+    if (mark === CROSS) crossed |= 1 << offset;
   });
   let all = (1 << line.length) - 1;
   let any = 0;
@@ -63,12 +67,17 @@ function marksFrom(line, board) {
   return line.cells.map(index => board[index]);
 }
 
-function priority(move) {
-  if (["empty-line", "completed-line"].includes(move.technique)) return 0;
-  if ((move.technique === "seal-run" && move.longest) || move.technique === "short-gap" || move.merged) return 1;
-  const complexity = move.packing ? move.runs.length + move.packing.anchors.length +
+function hintTier(move) {
+  if (move.technique === "solver-fallback") return 4;
+  if (move.constrained) return 3;
+  if (["empty-line", "completed-line", "short-gap", "packed-line"].includes(move.technique) ||
+      move.longest || move.merged) return 0;
+  return move.technique === "run-fitting" ? 2 : 1;
+}
+
+function hintComplexity(move) {
+  return move.packing ? move.runs.length + move.packing.anchors.length +
     [...move.packing.left, ...move.packing.right].reduce((sum, run) => sum + run.blockers.length, 0) : 0;
-  return (move.constrained ? 8 : TECHNIQUES[move.technique].weight + 1) + Math.min(complexity, 99) / 100;
 }
 
 function replayPriority(move) {
@@ -87,6 +96,83 @@ function solverMoves(line, marks, evidence) {
   ].filter(move => move.targets).map(move => ({
     ...move, evidence: (1 << line.length) - 1, runs: [], focusRun: null,
   }));
+}
+
+function verifiedGroups(line, marks, evidence, moves) {
+  const groups = new Map();
+  for (const move of moves) {
+    const targets = verifiedTargets(move, evidence);
+    if (!targets) continue;
+    const key = move.group ?? move;
+    const group = groups.get(key) ?? { line, move, marks, evidence, changes: [] };
+    line.cells.forEach((index, offset) => {
+      if (targets & (1 << offset)) group.changes.push({ index, mark: move.mark });
+    });
+    groups.set(key, group);
+  }
+  for (const group of groups.values()) group.changes.sort((a, b) => a.index - b.index);
+  return [...groups.values()];
+}
+
+function humanGroups(line, marks, evidence) {
+  return verifiedGroups(line, marks, evidence, humanLineMoves(line.clue, marks, { includeRunEdges: true }));
+}
+
+const directHint = move => hintTier(move) <= 1;
+
+function selectHint(candidates, baseline, rowLines, columnLines, board, remaining) {
+  if (!candidates.length) return null;
+  const tier = Math.min(...candidates.map(candidate => hintTier(candidate.move)));
+  const unique = new Map();
+  const width = columnLines.length;
+  for (const candidate of candidates) {
+    if (hintTier(candidate.move) !== tier) continue;
+    const key = candidate.changes.map(({ index, mark }) => `${index}:${mark}`).join(",");
+    const duplicate = unique.get(key);
+    if (!duplicate || hintComplexity(candidate.move) < hintComplexity(duplicate.move)) unique.set(key, candidate);
+  }
+  const ranked = [...unique.values()];
+  const finishing = ranked.filter(candidate => candidate.changes.filter(change => change.mark === FILL).length === remaining);
+  if (finishing.length) return finishing.sort((a, b) =>
+    b.changes.length - a.changes.length || hintComplexity(a.move) - hintComplexity(b.move))[0];
+
+  const directCache = new Map();
+  function directCells(line, marks) {
+    const key = `${line.axis}:${line.lineIndex}:${marks.join("")}`;
+    if (!directCache.has(key)) {
+      const evidence = inspectMarks(line, marks);
+      const groups = evidence.placements.length ? humanGroups(line, marks, evidence) : [];
+      directCache.set(key, new Set(groups.filter(group => directHint(group.move))
+        .flatMap(group => group.changes.map(change => change.index))));
+    }
+    return directCache.get(key);
+  }
+
+  for (const candidate of ranked) {
+    const own = new Set(candidate.changes.map(change => change.index));
+    const neighbours = new Map();
+    for (const { index, mark } of candidate.changes) {
+      const row = Math.floor(index / width);
+      const column = index % width;
+      const acrossRow = candidate.line.axis === "row";
+      const line = acrossRow ? columnLines[column] : rowLines[row];
+      const marks = neighbours.get(line) ?? marksFrom(line, board);
+      marks[acrossRow ? row : column] = mark;
+      neighbours.set(line, marks);
+    }
+    const unlocked = new Set();
+    let lines = 0;
+    for (const [line, marks] of neighbours) {
+      const fresh = [...directCells(line, marks)].filter(index => !own.has(index) && !baseline.has(index));
+      if (!fresh.length) continue;
+      lines += 1;
+      fresh.forEach(index => unlocked.add(index));
+    }
+    candidate.gain = { unlocked: unlocked.size, lines };
+  }
+  return ranked.sort((a, b) =>
+    b.gain.unlocked - a.gain.unlocked || b.gain.lines - a.gain.lines ||
+    b.changes.length - a.changes.length || hintComplexity(a.move) - hintComplexity(b.move))[0];
 }
 
 const labelRange = (kind, label, from, to = from) => ({ kind, label, from, to });
@@ -309,7 +395,7 @@ function fixedStartSteps(line, move, marks) {
   return [...base, ...cases, fixed];
 }
 
-function boundsSteps(line, move, marks, targetOffset) {
+function boundsSteps(line, move, marks, targetOffsets) {
   const { packing, runs, focusRun, constrained } = move;
   if (!packing) return [];
   if (move.technique !== "separate-runs") {
@@ -405,7 +491,7 @@ function boundsSteps(line, move, marks, targetOffset) {
       const grouped = new Map();
       for (let start = relaxed[ordinal].minStart; start <= relaxed[ordinal].maxStart; start += 1) {
         if (start >= run.minStart && start <= run.maxStart) continue;
-        if (focusRun === null && (start > targetOffset || start + run.length <= targetOffset)) continue;
+        if (focusRun === null && !targetOffsets.some(offset => start <= offset && offset < start + run.length)) continue;
         const proof = explainExcludedStart(line.clue, marks, ordinal, start);
         if (!proof) continue;
         const key = JSON.stringify([proof.reason, proof.annotations]);
@@ -437,11 +523,11 @@ function boundsSteps(line, move, marks, targetOffset) {
   return steps;
 }
 
-function stepFor(line, move, marks, evidence, columnCount) {
+function stepFor({ line, move, marks, evidence, changes, gain }, columnCount) {
   const { axis, lineIndex, cells, name, total, length } = line;
-  const { technique, mark, runs, focusRun } = move;
-  const offset = 31 - Math.clz32(move.targets & -move.targets);
-  const target = cells[offset];
+  const { technique, runs, focusRun } = move;
+  const { index: target, mark } = changes[0];
+  const offsets = changes.map(change => cells.indexOf(change.index));
   const title = TECHNIQUES[technique].title;
   const placementCount = evidence.placements.length;
   const samples = placementCount <= 3 ? evidence.placements : [
@@ -452,6 +538,12 @@ function stepFor(line, move, marks, evidence, columnCount) {
   const row = Math.floor(target / columnCount) + 1;
   const column = target % columnCount + 1;
   const action = mark === FILL ? "填充" : "标叉";
+  const filled = changes.filter(change => change.mark === FILL).length;
+  const crossed = changes.length - filled;
+  const conclusion = changes.length === 1 ? `第 ${row} 行第 ${column} 列应当${action}。` :
+    technique === "packed-line" && filled && crossed ? "按紧排的位置填色，段间的空位标叉。" :
+    filled && crossed ? "在确定的段内填色，两侧需要留空的格子标叉。" :
+    `高亮格都符合这条推理，可以一起${action}。`;
   let proof;
   let reasoning = [];
   let proofDiagram;
@@ -503,10 +595,13 @@ function stepFor(line, move, marks, evidence, columnCount) {
     case "extend-run": {
       const fixed = run.minStart === run.maxStart;
       candidates = candidatesFor(evidence.placements, length, focusRun);
-      reasoning = boundsSteps(line, move, marks, offset);
+      reasoning = boundsSteps(line, move, marks, offsets);
       if (fixed) {
         proof = reasoning.some(step => step.diagram?.view === "fixed") ? null :
           "起点只能落在图中的位置。";
+        if (crossed) {
+          proof = "这段已有唯一位置。紧邻这一段的格子必须留空，否则会把这一段连长。";
+        }
       } else {
         proof = "无论这段往哪边移，都会盖住图中的重叠部分。";
       }
@@ -524,7 +619,7 @@ function stepFor(line, move, marks, evidence, columnCount) {
       ] };
       break;
     case "seal-run": {
-      if (!move.longest) reasoning = boundsSteps(line, move, marks, offset);
+      if (!move.longest) reasoning = boundsSteps(line, move, marks, offsets);
       proof = move.longest ? "这块已达到最长线索的长度。两侧再填，都会让它超长。" :
         "这一段已经填够，再填相邻格就会超长。";
       const first = 31 - Math.clz32(move.evidence & -move.evidence);
@@ -544,31 +639,33 @@ function stepFor(line, move, marks, evidence, columnCount) {
             31 - Math.clz32(move.evidence & -move.evidence), 31 - Math.clz32(move.evidence)),
         ] };
       } else {
-        reasoning = boundsSteps(line, move, marks, offset);
+        reasoning = boundsSteps(line, move, marks, offsets);
         proof = "两段中间只留得出一格，必须用它来分隔。";
       }
       break;
     case "run-fitting": {
-      reasoning = boundsSteps(line, move, marks, offset);
+      reasoning = boundsSteps(line, move, marks, offsets);
       proof = "连续段只能落在图中标出的范围内。没有任何一段能覆盖范围外的格子。";
       proofDiagram = { view: "marks", annotations: runs.map((candidate, index) =>
         labelRange("bound", `第 ${index + 1} 段可覆盖`, candidate.minStart, candidate.maxStart + candidate.length - 1)) };
       break;
     }
     default:
-      proof = `改用求解器核对了 ${placementCount} 种合法摆法。如果这里用相反的标记，就一种也摆不成。`;
+      proof = changes.length === 1 ? `改用求解器核对了 ${placementCount} 种合法摆法。这个格子若用相反标记，就一种也摆不成。` :
+        `改用求解器核对了 ${placementCount} 种合法摆法。这些格子中，任何一格用相反标记都会让整条线无解。`;
   }
 
   return result("step", title, {
-    axis, lineIndex, index: target, mark, technique, highlights: cells,
+    axis, lineIndex, index: target, mark, technique, highlights: cells, changes,
+    ...(gain?.unlocked ? { gain } : {}),
     placements: samples, placementCount,
-    forcedOffsets: cells.flatMap((_, i) => move.targets & (1 << i) ? [i] : []),
+    forcedOffsets: offsets,
     diagram: { type: technique, cells, marks, runs, focusRun, candidates },
     reasonSteps: [
       { text: `看${name}的线索。`, highlights: cells, diagram: { view: "marks" } },
       ...reasoning,
       ...(proof ? [{ text: proof, highlights: labels(move.evidence), diagram: proofDiagram ?? { view: "marks" } }] : []),
-      { text: `第 ${row} 行第 ${column} 列应当${action}。`, highlights: [target] },
+      { text: conclusion, highlights: changes.map(change => change.index) },
     ],
   });
 }
@@ -602,8 +699,9 @@ export function findHint(clues, board) {
   }
   const lines = [...rowLines, ...columnLines];
   let known = [...board];
-  let best = null;
-  let fallback = null;
+  const human = [];
+  const fallback = [];
+  const baseline = new Set();
 
   // Read all lines against the player marks before selecting a candidate.
   // Further passes rule out contradictions, without basing a hint on marks
@@ -616,17 +714,13 @@ export function findHint(clues, board) {
       if (!evidence.placements.length) return contradiction(line, pass > 0);
       if (pass === 0) {
         const marks = marksFrom(line, board);
-        for (const move of humanLineMoves(line.clue, marks)) {
-          const targets = verifiedTargets(move, evidence);
-          if (targets && (!best || priority(move) < priority(best.move))) {
-            best = { line, move: { ...move, targets }, marks, evidence };
+        for (const group of humanGroups(line, marks, evidence)) {
+          human.push(group);
+          if (directHint(group.move)) {
+            for (const change of group.changes) baseline.add(change.index);
           }
         }
-        for (const move of solverMoves(line, marks, evidence)) {
-          if (!fallback || priority(move) < priority(fallback.move)) {
-            fallback = { line, move, marks, evidence };
-          }
-        }
+        fallback.push(...verifiedGroups(line, marks, evidence, solverMoves(line, marks, evidence)));
       }
       for (const [offset, index] of line.cells.entries()) {
         if (known[index] !== UNKNOWN) continue;
@@ -641,11 +735,12 @@ export function findHint(clues, board) {
     if (!changed) break;
     known = next;
   }
-  if (board.filter(mark => mark === FILL).length === rowTotal) {
+  const remaining = rowTotal - board.filter(mark => mark === FILL).length;
+  if (!remaining) {
     return result("solved", "棋盘已解出", { explanation: "现有的填充已经满足所有行列线索。" });
   }
-  const next = best ?? fallback;
-  if (next) return stepFor(next.line, next.move, next.marks, next.evidence, width);
+  const next = selectHint(human.length ? human : fallback, baseline, rowLines, columnLines, board, remaining);
+  if (next) return stepFor(next, width);
   return result("stuck", "暂时没有直接提示", {
     explanation: "按当前标记逐行逐列检查，每个未标记格仍有两种可能。可以重新核对已有标记。",
   });

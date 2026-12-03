@@ -143,7 +143,7 @@ function runBounds(clue, length, fills, crosses) {
 const offsets = (mask, length) => Array.from({ length }, (_, index) => index)
   .filter(index => mask & (1 << index));
 
-export function humanLineMoves(clue, marks) {
+export function humanLineMoves(clue, marks, { includeRunEdges = false } = {}) {
   const length = marks.length;
   const full = (1 << length) - 1;
   const numbered = clue.filter(Boolean);
@@ -174,8 +174,9 @@ export function humanLineMoves(clue, marks) {
   const gaps = numbered.length - 1;
   if (total + gaps === length) {
     const packed = runs.reduce((mask, run) => mask | interval(run.minStart, run.minStart + run.length), 0);
-    emit("packed-line", packed, 1, full, null, { total, gaps });
-    emit("packed-line", full ^ packed, 2, full, null, { total, gaps });
+    const details = { total, gaps, group: {} };
+    emit("packed-line", packed, 1, full, null, details);
+    emit("packed-line", full ^ packed, 2, full, null, details);
     return moves;
   }
 
@@ -240,7 +241,7 @@ export function humanLineMoves(clue, marks) {
       });
       const packed = packedRuns.reduce((mask, run) => mask | interval(run.minStart, run.minStart + run.length), 0);
       const context = interval(first, end) | interval(start, stop);
-      const details = { total: sideTotal, gaps, anchor, packedRuns, before, start, stop };
+      const details = { total: sideTotal, gaps, anchor, packedRuns, before, start, stop, group: {} };
       emit("packed-line", packed, 1, context, ordinal, details);
       emit("packed-line", interval(start, stop) ^ packed, 2, context, ordinal, details);
     }
@@ -259,10 +260,23 @@ export function humanLineMoves(clue, marks) {
       const simpleFinish = easier.minStart + easier.length;
       const simpleOverlap = easier.maxStart < simpleFinish ? interval(easier.maxStart, simpleFinish) : 0;
       const easyAnchored = anchors.some(anchor => anchor.ordinal === ordinal);
-      emit(easyAnchored ? "extend-run" : "run-overlap", simpleOverlap, 1, simpleOverlap | anchored, ordinal,
-        { runs: simple, packing });
-      emit(anchored ? "extend-run" : "run-overlap", overlap & ~simpleOverlap, 1, overlap | anchored, ordinal,
-        { constrained: true, packing });
+      const easyTechnique = easyAnchored ? "extend-run" : "run-overlap";
+      const difficultTechnique = anchored ? "extend-run" : "run-overlap";
+      const easy = { runs: simple, packing, group: {} };
+      const difficult = { constrained: true, packing, group: {} };
+      emit(easyTechnique, simpleOverlap, 1, simpleOverlap | anchored, ordinal, easy);
+      const extra = overlap & ~simpleOverlap;
+      const fixedByConstraints = includeRunEdges && run.minStart === run.maxStart && Boolean(extra & unknown);
+      emit(difficultTechnique, fixedByConstraints ? overlap : extra, 1, overlap | anchored, ordinal, difficult);
+      if (includeRunEdges && (overlap & unknown)) {
+        if (easier.minStart === easier.maxStart) {
+          const edges = (1 << simpleFinish) | (easier.minStart ? 1 << (easier.minStart - 1) : 0);
+          emit(easyTechnique, edges, 2, simpleOverlap | anchored, ordinal, easy);
+        } else if (fixedByConstraints) {
+          const edges = (1 << finish) | (run.minStart ? 1 << (run.minStart - 1) : 0);
+          emit(difficultTechnique, edges, 2, overlap | anchored, ordinal, difficult);
+        }
+      }
     }
     if (run.minStart === run.maxStart && (fills & envelope) === envelope) {
       const edges = (1 << finish) | (run.minStart ? 1 << (run.minStart - 1) : 0);

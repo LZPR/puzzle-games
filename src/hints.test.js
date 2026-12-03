@@ -7,8 +7,8 @@ import { linePlacements } from "./line-domains.js";
 import { runs } from "./puzzles.js";
 
 test("explains a forced fill with all compatible placements and a final target", () => {
-  const clues = { rows: [[2], [1], [1]], columns: [[1], [2], [1]] };
-  const board = Array(9).fill(0);
+  const clues = { rows: [[2], [1]], columns: [[1], [1], [1]] };
+  const board = Array(6).fill(0);
   const hint = findHint(clues, board);
   assert.equal(hint.status, "step");
   assert.equal(hint.technique, "run-overlap");
@@ -19,7 +19,7 @@ test("explains a forced fill with all compatible placements and a final target",
   assert.deepEqual(hint.reasonSteps[0].highlights, [0, 1, 2]);
   assert.deepEqual(hint.reasonSteps.at(-1).highlights, [1]);
   assert.deepEqual(hint.diagram.runs, [{ length: 2, minStart: 0, maxStart: 1 }]);
-  assert.deepEqual(board, Array(9).fill(0));
+  assert.deepEqual(board, Array(6).fill(0));
 });
 
 test("explains crossing the rest of a completed line", () => {
@@ -37,6 +37,7 @@ test("completed-line annotations cover each filled run without crossing its gaps
     columns: [[2], [1], [1], [1, 1], [1]],
   };
   const board = [1, 0, 0, 1, 1, ...Array(20).fill(0)];
+  for (let row = 1; row < 5; row += 1) board[row * 5 + 4] = 2;
   const hint = findHint(clues, board);
   assert.equal(hint.technique, "completed-line");
   assert.deepEqual(hint.reasonSteps[1].diagram.annotations, [
@@ -84,13 +85,13 @@ test("limits diagrams to samples while reasoning over every possible placement",
 
 test("the scrubber skips infeasible starts and shows full compatible witnesses", () => {
   const clues = {
-    rows: [[1, 3, 3], [6, 2], [1, 2, 1, 2], [2, 3, 1], [2, 3, 1], [3, 1, 1], [2, 6], [5, 1], [1, 3, 1], [2, 3, 1]],
-    columns: [[1, 6], [1, 5, 1], [3, 1, 3], [4, 2], [2, 7], [4, 1, 2], [2, 1, 1, 2], [1, 1, 1], [3, 1, 1, 1], [2, 1, 1, 1]],
+    rows: [[3, 1, 1], [1], [1], [1], [1], [1]],
+    columns: Array.from({ length: 10 }, () => [1]),
   };
-  const board = [...[
-    "1200100100", "2110111210", "1210200010", "1001100000", "1000100000",
-    "0000120000", "1121110000", "0010100000", "0202111200", "0102100000",
-  ].join("")].map(Number);
+  const board = Array(60).fill(0);
+  board[4] = 1;
+  board[5] = 2;
+  for (let row = 1; row < 6; row += 1) board[row * 10 + 4] = 2;
   const hint = findHint(clues, board);
   const { candidates, focusRun, marks } = hint.diagram;
   const overlap = hint.reasonSteps.find(step => step.diagram?.view === "overlap");
@@ -115,6 +116,58 @@ test("prioritizes the direct cross from a zero clue over a less obvious fill", (
   assert.equal(hint.index, 0);
   assert.equal(hint.mark, 2);
   assert.equal(hint.technique, "empty-line");
+});
+
+test("selects the most useful clear deduction equally across rows, columns and mark types", () => {
+  const rows = [[0], [1, 1], [1]];
+  const columns = [[1], [1], [1]];
+  const board = Array(9).fill(0);
+  const horizontal = findHint({ rows, columns }, board);
+  const vertical = findHint({ rows: columns, columns: rows }, board);
+
+  assert.equal(horizontal.technique, "packed-line");
+  assert.equal(horizontal.axis, "row");
+  assert.equal(vertical.axis, "column");
+  assert.deepEqual(horizontal.changes, [{ index: 3, mark: 1 }, { index: 4, mark: 2 }, { index: 5, mark: 1 }]);
+  assert.deepEqual(vertical.changes, [{ index: 1, mark: 1 }, { index: 4, mark: 2 }, { index: 7, mark: 1 }]);
+  assert.deepEqual(horizontal.reasonSteps.at(-1).highlights, [3, 4, 5]);
+  assert.deepEqual({ index: horizontal.index, mark: horizontal.mark }, horizontal.changes[0]);
+  // The top row already has a direct zero-clue deduction; those crosses are
+  // not new when the middle row gives each column its first marked cell.
+  assert.deepEqual(horizontal.gain, { unlocked: 2, lines: 2 });
+  assert.deepEqual(vertical.gain, horizontal.gain);
+  assert.doesNotMatch(horizontal.reasonSteps.at(-1).text, /\d+ 格/);
+});
+
+test("a column of crosses can outrank an equally direct packed row by opening new cells", () => {
+  const clues = {
+    rows: [[2], [2, 1], [0], [0]],
+    columns: [[2], [2], [0], [1]],
+  };
+  const hint = findHint(clues, Array(16).fill(0));
+  assert.equal(hint.technique, "empty-line");
+  assert.equal(hint.axis, "column");
+  assert.deepEqual(hint.changes, [2, 6, 10, 14].map(index => ({ index, mark: 2 })));
+  assert.deepEqual(hint.gain, { unlocked: 3, lines: 1 });
+});
+
+test("a fixed run groups unknown fills with its required empty neighbours", () => {
+  const clues = { rows: [[2], [1], [1], [1]], columns: [[1], [1], [1], [1], [1]] };
+  const board = Array(20).fill(0);
+  board[0] = 1;
+  for (let row = 1; row < 4; row += 1) board[row * 5] = 2;
+  const hint = findHint(clues, board);
+  assert.equal(hint.technique, "extend-run");
+  assert.deepEqual(hint.changes, [{ index: 1, mark: 1 }, { index: 2, mark: 2 }]);
+  assert.match(hint.reasonSteps.at(-1).text, /旁|两侧/);
+});
+
+test("a finishing deduction wins within its tier and omits follow-up gains", () => {
+  const clues = { rows: [[0], [2]], columns: [[1], [1]] };
+  const hint = findHint(clues, [0, 0, 1, 0]);
+  assert.equal(hint.technique, "packed-line");
+  assert.deepEqual(hint.changes, [{ index: 3, mark: 1 }]);
+  assert.equal(hint.gain, undefined);
 });
 
 test("an obstacle-derived fixed placement appears once with its blockers", () => {
@@ -161,10 +214,11 @@ test("rejects a later start by showing how the tightly packed suffix collides", 
 
 test("shows opposite packing bounds separately before drawing only the fixed run", () => {
   const clues = {
-    rows: [[3], [1, 1], [2, 1], [1, 1], [2, 1]],
-    columns: [[1, 2], [1, 1, 1], [1, 1], [1, 2], [2]],
+    rows: Array.from({ length: 6 }, () => [1]),
+    columns: [[1, 1], [1], [1], [1], [1]],
   };
-  const board = [..."0100202021010211221201212"].map(Number);
+  const board = Array(30).fill(0);
+  for (const row of [1, 3, 4, 5]) board[row * 5] = 2;
   const hint = findHint(clues, board);
   const [, fromTop, fromBottom, fixed] = hint.reasonSteps;
 
@@ -177,10 +231,11 @@ test("shows opposite packing bounds separately before drawing only the fixed run
   assert.match(fromBottom.text, /从下端.*避开叉号.*最晚从第 1 格起/);
   assert.deepEqual(fromBottom.diagram.runIndices, [0, 1]);
   assert.deepEqual(fromBottom.diagram.reservedRunIndices, [1]);
-  assert.deepEqual(fromBottom.diagram.blockedOffsets, [3, 4]);
+  assert.deepEqual(fromBottom.diagram.blockedOffsets, [3, 4, 5]);
   assert.match(fixed.text, /不能早于第 1 格，也不能晚于第 1 格/);
   assert.deepEqual(fixed.diagram.runIndices, [0]);
-  assert.deepEqual(fixed.highlights, [2]);
+  assert.deepEqual(fixed.highlights, [0]);
+  assert.deepEqual(hint.changes, [{ index: 0, mark: 1 }]);
 });
 
 test("seals a uniquely identifiable complete run and packs the remaining exact-length side", () => {
@@ -231,7 +286,7 @@ test("human line moves agree with every compatible placement on small lines", ()
       const clue = runs(cells);
       for (let shown = 0; shown < limit; shown += 1) {
         const marks = cells.map((bit, i) => shown & (1 << i) ? bit ? 1 : 2 : 0);
-        const moves = humanLineMoves(clue, marks);
+        const moves = humanLineMoves(clue, marks, { includeRunEdges: true });
         if (!moves.length) continue;
         const fills = actual & shown;
         const crosses = shown ^ fills;

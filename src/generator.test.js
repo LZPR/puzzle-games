@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { generatePuzzle } from "./generator.js";
-import { ratePuzzle } from "./hints.js";
+import { findHint, ratePuzzle } from "./hints.js";
+import { linePlacements } from "./line-domains.js";
 import { cluesFor, runs } from "./puzzles.js";
 
 function seededRandom(seed) {
@@ -69,6 +70,39 @@ test("generates varied 5 × 5 puzzles across many rounds", () => {
   const random = seededRandom(31251);
   const ids = new Set(Array.from({ length: 120 }, () => generatePuzzle(5, "hard", random).id));
   assert.equal(ids.size, 120);
+});
+
+test("every conclusion in a hint follows from the displayed line before applying the batch", () => {
+  const random = seededRandom(782);
+  for (const size of [5, 10, 15]) {
+    for (const difficulty of ["easy", "medium", "hard"]) {
+      const puzzle = generatePuzzle(size, difficulty, random);
+      const clues = cluesFor(puzzle);
+      const board = Array(size ** 2).fill(0);
+      while (true) {
+        const hint = findHint(clues, Object.freeze([...board]));
+        if (hint.status === "solved") break;
+        assert.equal(hint.status, "step");
+        const row = hint.axis === "row";
+        const clue = (row ? clues.rows : clues.columns)[hint.lineIndex];
+        const cells = Array.from({ length: size }, (_, i) =>
+          row ? hint.lineIndex * size + i : i * size + hint.lineIndex);
+        const legal = linePlacements(size, clue).filter(mask => cells.every((index, i) =>
+          !board[index] || board[index] === ((mask >> i) & 1 ? 1 : 2)));
+        assert.ok(legal.length && hint.changes.length);
+        const targets = hint.changes.map(change => change.index);
+        assert.deepEqual(new Set(hint.reasonSteps.at(-1).highlights), new Set(targets));
+        for (const { index, mark } of hint.changes) {
+          const offset = cells.indexOf(index);
+          assert.ok(offset >= 0);
+          assert.equal(board[index], 0);
+          assert.ok(legal.every(mask => mark === ((mask >> offset) & 1 ? 1 : 2)));
+          board[index] = mark;
+        }
+      }
+      assert.deepEqual(board.map(mark => Number(mark === 1)), puzzle.solution);
+    }
+  }
 });
 
 test("validates inputs and bounds retries when randomness cannot yield a puzzle", () => {
