@@ -102,16 +102,29 @@ const toolButton = (command, label, style = '') =>
 const diagramNames = { '#': '关注的连续段', n: '相邻段', g: '段间必须留空', x: '已标叉', '.': '待定', p: '试摆范围' };
 const diagramAttributes = { '#': ' data-filled', n: ' data-adjacent', g: ' data-gap', x: ' data-crossed', p: ' data-candidate' };
 
-function diagramStrip(marks, { accents = [], blockers = [], starts = [], label = '', variant = '', numbered = false } = {}) {
+function diagramStrip(marks, { accents = [], blockers = [], starts = [], annotations = [], label = '', variant = '', numbered = false } = {}) {
   const names = { ...diagramNames, '#': variant === 'coverage' ? '可能覆盖' : variant === 'position' ? '关注的连续段' : '填色' };
   const strip = `<div class="hint-strip${variant ? ` hint-strip--${variant}` : ''}${numbered ? ' hint-strip--numbered' : ''}" role="img" aria-label="${label}${marks.map((mark, index) => `${numbered ? `第 ${index + 1} 格` : ''}${names[mark]}${blockers.includes(index) ? '，限制起点' : ''}`).join('、')}">
-    ${marks.map((mark, index) => `<i${diagramAttributes[mark] ?? ''}${accents.includes(index) ? ' data-forced' : ''}${blockers.includes(index) ? ' data-blocker' : ''}${starts.includes(index) ? ' data-start' : ''}></i>`).join('')}
+    ${marks.map((mark, index) => {
+      const run = annotations.find(item => item.kind === 'run' && index === Math.floor((item.from + item.to) / 2));
+      const bound = annotations.some(item => item.kind === 'bound' && index >= item.from && index <= item.to);
+      return `<i${diagramAttributes[mark] ?? ''}${accents.includes(index) ? ' data-forced' : ''}${blockers.includes(index) ? ' data-blocker' : ''}${starts.includes(index) ? ' data-start' : ''}${bound ? ' data-bound' : ''}>${run ? `<b aria-hidden="true">${run.to - run.from + 1}</b>` : ''}</i>`;
+    }).join('')}
   </div>`;
   return numbered ? `<div class="hint-counted"><div class="hint-grid-numbers" aria-hidden="true">${marks.map((_, i) => `<span>${i + 1}</span>`).join('')}</div>${strip}</div>` : strip;
 }
 
 function diagramRow(label, marks, options = {}) {
   return `<div class="hint-diagram-row"><span>${label}</span>${diagramStrip(marks, { label: `${label}，`, numbered: true, ...options })}</div>`;
+}
+
+function diagramNotes(annotations) {
+  const bounds = annotations.filter(item => item.kind === 'bound');
+  const blockers = [...new Set(annotations.filter(item => item.kind === 'blocked').map(item => item.label))];
+  if (!bounds.length && !blockers.length) return '';
+  return `<div class="hint-diagram-notes">${bounds.map(({ label, from, to }) =>
+    `<span data-note="bound">${from === to ? `第 ${from + 1} 格` : `第 ${from + 1}–${to + 1} 格`} · ${label}</span>`).join('')}
+    ${blockers.map(label => `<span data-note="blocked">红框 · ${label}</span>`).join('')}</div>`;
 }
 
 function extremeStrip(marks, runs, focusRun, bound, demonstrated = null) {
@@ -179,6 +192,10 @@ class PuzzleArcade extends HTMLElement {
     this.addEventListener('game-state', this.updateState);
     this.addEventListener('hint-dismissed', this.handleHintDismissed);
     this.addEventListener('keydown', this.handleHintKey);
+    this.addEventListener('input', this.handleHintInput);
+    this.addEventListener('pointerdown', this.startHintDrag);
+    this.addEventListener('pointermove', this.moveHintDrag);
+    this.addEventListener('lostpointercapture', this.stopHintDrag);
     window.addEventListener('hashchange', this.route);
     this.route();
   }
@@ -188,6 +205,10 @@ class PuzzleArcade extends HTMLElement {
     this.removeEventListener('game-state', this.updateState);
     this.removeEventListener('hint-dismissed', this.handleHintDismissed);
     this.removeEventListener('keydown', this.handleHintKey);
+    this.removeEventListener('input', this.handleHintInput);
+    this.removeEventListener('pointerdown', this.startHintDrag);
+    this.removeEventListener('pointermove', this.moveHintDrag);
+    this.removeEventListener('lostpointercapture', this.stopHintDrag);
     window.removeEventListener('hashchange', this.route);
   }
 
@@ -241,15 +262,6 @@ class PuzzleArcade extends HTMLElement {
               </div>
             </div>
             <div class="board-body"><${game.element}></${game.element}></div>
-            ${hasHints ? `<section class="hint-card" id="hint-card" aria-labelledby="hint-title" hidden>
-              <div class="hint-heading"><h3 id="hint-title" tabindex="-1"></h3><button type="button" class="button hint-close" data-action="hint-close" aria-label="关闭提示">${icon('cross', 16)}</button></div>
-              <div class="hint-content"><p class="hint-step-label"></p><p class="hint-text" aria-live="polite"></p><div class="hint-placements"></div><button type="button" class="hint-guide-link" data-action="hint-guide" hidden></button></div>
-              <div class="hint-actions">
-                <button type="button" class="button" data-action="hint-prev">上一步</button>
-                <button type="button" class="button yellow" data-action="hint-next">下一步</button>
-                <button type="button" class="button mint" data-action="hint-apply">应用这一格</button>
-              </div>
-            </section>` : ''}
             <p class="touch-hint"><strong>轻点填充 · 长按标叉</strong><span>直接拖动填充，长按后拖动标叉。起点已有相同标记时，改为擦除。</span></p>
             <div class="board-footer">
               <span><i class="legend-square" aria-hidden="true"></i>填充</span>
@@ -257,6 +269,21 @@ class PuzzleArcade extends HTMLElement {
               <span><i class="legend-empty" aria-hidden="true"></i>空白</span>
             </div>
           </section>
+          ${hasHints ? `<section class="hint-card" id="hint-card" aria-labelledby="hint-title" hidden>
+            <div class="hint-heading">
+              <div><p class="hint-step-label"></p><h3 id="hint-title" tabindex="-1"></h3></div>
+              <button type="button" class="button hint-close" data-action="hint-close" aria-label="关闭提示">${icon('cross', 16)}</button>
+            </div>
+            <div class="hint-content"><p class="hint-text" aria-live="polite"></p><div class="hint-placements"></div></div>
+            <div class="hint-footer">
+              <button type="button" class="hint-guide-link" data-action="hint-guide" hidden></button>
+              <div class="hint-actions">
+                <button type="button" class="button" data-action="hint-prev">上一步</button>
+                <button type="button" class="button yellow" data-action="hint-next">下一步</button>
+                <button type="button" class="button mint" data-action="hint-apply">应用这一格</button>
+              </div>
+            </div>
+          </section>` : ''}
           <aside class="sidebar" aria-label="游戏状态与操作">
             <section class="panel sidebar-panel status-panel">
               <div class="aside-heading"><div class="status-dot" aria-hidden="true"></div><h2>游戏状态</h2><span data-status="size" class="size-label"></span></div>
@@ -351,7 +378,8 @@ class PuzzleArcade extends HTMLElement {
         this.hintStep = 0;
         if (this.hint) {
           this.renderHint();
-          this.querySelector('#hint-title').focus();
+          this.querySelector('#hint-title').focus({ preventScroll: true });
+          this.alignHintPanel();
         }
       }
       return;
@@ -360,7 +388,8 @@ class PuzzleArcade extends HTMLElement {
     if (action === 'hint-prev' || action === 'hint-next') {
       this.hintStep += action === 'hint-next' ? 1 : -1;
       this.renderHint();
-      if (button.hidden || button.disabled) this.querySelector('#hint-title').focus();
+      if (button.hidden || button.disabled) this.querySelector('#hint-title').focus({ preventScroll: true });
+      this.alignHintPanel();
     }
     if (action === 'hint-apply') this.board.applyHint();
     if (action === 'hint-guide') this.openHelp(button, this.hint?.technique);
@@ -405,6 +434,50 @@ class PuzzleArcade extends HTMLElement {
 
   handleHintDismissed = () => this.closeHint();
 
+  handleHintInput = (event) => {
+    if (event.target.matches('[data-hint-scrubber]')) this.paintHintCandidate(Number(event.target.value));
+  };
+
+  startHintDrag = (event) => {
+    const track = event.target.closest('[data-hint-drag]');
+    if (!track || !this.hintScrub || this.hintDrag || event.button !== 0) return;
+    const cell = event.target.closest('.hint-strip i');
+    const { candidates, index } = this.hintScrub;
+    const offset = cell?.hasAttribute('data-filled')
+      ? Array.from(cell.parentElement.children).indexOf(cell) - candidates[index].start : 0;
+    this.hintDrag = { offset, pointer: event.pointerId, track };
+    track.setPointerCapture(event.pointerId);
+    this.moveHintDrag(event);
+  };
+
+  moveHintDrag = (event) => {
+    const drag = this.hintDrag;
+    if (!drag || drag.pointer !== event.pointerId || !this.hintScrub) return;
+    const first = drag.track.querySelector('.hint-strip i').getBoundingClientRect();
+    const wanted = Math.floor((event.clientX - first.left) / first.width) - drag.offset;
+    const { candidates } = this.hintScrub;
+    const index = candidates.reduce((nearest, candidate, i) => (
+      Math.abs(candidate.start - wanted) < Math.abs(candidates[nearest].start - wanted) ? i : nearest
+    ), 0);
+    this.paintHintCandidate(index);
+  };
+
+  stopHintDrag = (event) => {
+    if (this.hintDrag?.pointer === event.pointerId) this.hintDrag = null;
+  };
+
+  alignHintPanel() {
+    if (window.matchMedia('(max-width: 760px)').matches) {
+      const { top, height } = this.querySelector('.hint-card').getBoundingClientRect();
+      const boardTop = this.querySelector('.game-panel').getBoundingClientRect().top;
+      const offset = Math.min(boardTop - 4, top + height - window.innerHeight + 12);
+      if (offset > 0) window.scrollBy(0, offset);
+    } else {
+      const panel = this.querySelector('.game-panel');
+      if (panel.getBoundingClientRect().bottom > window.innerHeight) panel.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
   handleHintKey = (event) => {
     if (event.defaultPrevented || event.key !== 'Escape' || !this.hint || this.querySelector('dialog').open) return;
     event.preventDefault();
@@ -414,8 +487,11 @@ class PuzzleArcade extends HTMLElement {
   closeHint(restoreFocus = false) {
     if (!this.hint) return;
     this.hint = null;
+    this.hintScrub = null;
+    this.hintDrag = null;
     this.board?.dismissHint();
     this.querySelector('.hint-card').hidden = true;
+    this.querySelector('.game-layout').removeAttribute('data-hint-open');
     const button = this.querySelector('[data-action="hint"]');
     button.setAttribute('aria-expanded', 'false');
     if (restoreFocus) button.focus();
@@ -426,12 +502,15 @@ class PuzzleArcade extends HTMLElement {
     const steps = hint.reasonSteps?.length ? hint.reasonSteps : [{ text: hint.explanation }];
     const final = this.hintStep === steps.length - 1;
     const card = this.querySelector('.hint-card');
+    this.querySelector('.game-layout').setAttribute('data-hint-open', '');
     this.querySelector('[data-action="hint"]').setAttribute('aria-expanded', 'true');
     card.querySelector('h3').textContent = hint.status === 'step' ? '解题提示' : hint.title;
     card.querySelector('.hint-step-label').textContent = steps.length > 1 ? `第 ${this.hintStep + 1} 步 / 共 ${steps.length} 步` : '';
     card.querySelector('.hint-text').textContent = steps[this.hintStep].text;
     const placements = card.querySelector('.hint-placements');
     placements.replaceChildren();
+    this.hintScrub = null;
+    this.hintDrag = null;
     const current = steps[this.hintStep];
     if ((current.diagram || this.hintStep > 0) && !final && hint.diagram && hint.technique !== 'solver-fallback') {
       placements.innerHTML = this.humanHintDiagram(hint, current);
@@ -473,11 +552,54 @@ class PuzzleArcade extends HTMLElement {
     card.querySelector('[data-action="hint-apply"]').hidden = !final || hint.status !== 'step';
     card.hidden = false;
     this.board.highlightHint(this.hintStep, final);
+    if (this.hintScrub) this.paintHintCandidate(0);
+  }
+
+  hintScrubber(hint, step, focusRun, candidates) {
+    const { cells, marks } = hint.diagram;
+    const run = candidates[0].runs[focusRun];
+    const annotations = step.diagram?.annotations ?? [];
+    const overlap = annotations.filter(item => item.kind === 'overlap');
+    const blockers = annotations.filter(item => item.kind === 'blocked');
+    const offsets = ranges => cells.flatMap((_, i) => ranges.some(item => i >= item.from && i <= item.to) ? [i] : []);
+    const accents = overlap.length ? offsets(overlap) : cells.flatMap((_, i) =>
+      i >= candidates.at(-1).start && i < candidates[0].start + run.length ? [i] : []);
+    this.hintScrub = { candidates, focusRun, marks, accents, blockers: offsets(blockers), index: -1 };
+    return `<div class="hint-scrubber">
+      <label for="hint-run-start" class="hint-scrubber-label">拖动紫色连续段 <output data-hint-position></output></label>
+      <div class="hint-scrubber-track" data-hint-drag></div>
+      <input id="hint-run-start" type="range" min="0" max="${candidates.length - 1}" step="1" value="0" data-hint-scrubber>
+      <div class="hint-scrubber-key">
+        ${accents.length ? '<span data-key="overlap">必填</span>' : ''}
+        <span data-key="adjacent">相邻段</span><span data-key="gap">留空</span>
+      </div>
+    </div>`;
+  }
+
+  paintHintCandidate(index) {
+    const model = this.hintScrub;
+    if (!model?.candidates[index] || index === model.index) return;
+    const changed = model.index >= 0;
+    model.index = index;
+    const { start, runs } = model.candidates[index];
+    const { marks, focusRun, accents, blockers } = model;
+    const label = `起点 · 第 ${start + 1} 格`;
+    const strip = extremeStrip(marks, runs, focusRun, 'minStart');
+    const track = this.querySelector('[data-hint-drag]');
+    track.toggleAttribute('data-hint-motion', changed);
+    track.innerHTML = diagramStrip(strip, {
+      label: `${label}，`, starts: [start], accents, blockers, variant: 'position', numbered: true,
+      annotations: runs.map(run => ({ kind: 'run', from: run.minStart, to: run.minStart + run.length - 1 })),
+    });
+    this.querySelector('[data-hint-position]').textContent = label;
+    const slider = this.querySelector('[data-hint-scrubber]');
+    slider.value = String(index);
+    slider.setAttribute('aria-valuetext', `第 ${start + 1} 格起，${index + 1} / ${model.candidates.length} 种可行起点`);
   }
 
   humanHintDiagram(hint, step) {
     const { cells, marks } = hint.diagram;
-    const { runs, focusRun, view, runIndices, blockedOffsets = [], starts = [] } = { ...hint.diagram, ...step.diagram };
+    const { runs, focusRun, view, runIndices, annotations = [], blockedOffsets = [], starts = [] } = { ...hint.diagram, ...step.diagram };
     const labels = ['.', '#', 'x'];
     const highlights = step.highlights ?? [];
     const accents = cells.flatMap((cell, i) => highlights.includes(cell) ? [i] : []);
@@ -485,20 +607,24 @@ class PuzzleArcade extends HTMLElement {
     const direction = hint.axis === 'column' ? '<p>图中从左到右对应棋盘从上到下。</p>' : '';
     const clueValues = this.board.clueGroups[hint.axis === 'row' ? 'rows' : 'columns'][hint.lineIndex];
     const clue = `<p class="hint-diagram-clues">线索 ${clueValues.map((length, index) => `<span${index === focusRun ? ' data-focus-run' : ''}>${length}</span>`).join('')}</p>`;
-    const existing = diagramRow('当前格子', pixels, { accents, blockers: blockedOffsets });
+    const existing = diagramRow('当前格子', pixels, { accents, blockers: blockedOffsets, annotations: view === 'marks' ? annotations : [] });
     const run = runs[focusRun];
     const extreme = (title, bound, selected = [], demonstrated = null) => diagramRow(
       run ? `${title} · 第 ${run[bound] + 1} 格起` : title,
       extremeStrip(marks, runs, focusRun, bound, demonstrated),
-      { accents: selected, blockers: blockedOffsets, starts: run ? [run[bound]] : [], variant: 'position' },
+      { accents: selected, blockers: blockedOffsets, starts: run ? [run[bound]] : [], annotations, variant: 'position' },
     );
-    const walkthrough = content => `<div class="hint-bound-diagram" data-diagram-view="${view ?? 'marks'}">${direction}${clue}${content}</div>`;
+    const walkthrough = content => `<div class="hint-bound-diagram" data-diagram-view="${view ?? 'marks'}">${direction}${clue}${content}${diagramNotes(annotations)}</div>`;
     if (view === 'marks') return walkthrough(existing);
+    const candidates = step.diagram?.candidates ?? (view === 'overlap' ? hint.diagram.candidates : undefined);
+    if (run && ['left', 'right', 'overlap'].includes(view) && candidates?.length > 1) {
+      return walkthrough(this.hintScrubber(hint, step, focusRun, candidates));
+    }
     if (view === 'exclude') {
       const candidates = starts.slice(0, 3).map(start => {
         const outline = cells.flatMap((_, i) => run && i >= start && i < start + run.length ? [i] : []);
         const candidate = pixels.map((mark, i) => outline.includes(i) && mark === '.' ? 'p' : mark);
-        return diagramRow(`从第 ${start + 1} 格试摆 · 排除`, candidate, { accents: outline, blockers: blockedOffsets, starts: [start] });
+        return diagramRow(`从第 ${start + 1} 格试摆 · 排除`, candidate, { accents: outline, blockers: blockedOffsets, starts: [start], annotations });
       });
       return walkthrough(existing + candidates.join(''));
     }
@@ -509,13 +635,13 @@ class PuzzleArcade extends HTMLElement {
       const key = (shown ?? runs).length > 1
         ? '<p class="hint-diagram-key">浅绿表示给相邻段预留的位置，短横表示间隔。</p>' : '';
       const edge = hint.axis === 'column' ? (fromLeft ? '上' : '下') : (fromLeft ? '左' : '右');
-      return walkthrough(existing + key + extreme(`从${edge}端数`, fromLeft ? 'minStart' : 'maxStart', [], shown));
+      return walkthrough(extreme(`从${edge}端数`, fromLeft ? 'minStart' : 'maxStart', [], shown) + key);
     }
     if (view === 'fixed') {
       const shown = runIndices ?? (run ? [focusRun] : null);
       const key = run && shown.length > 1
         ? '<p class="hint-diagram-key">浅绿表示两侧预留的位置。紫色段的起点已经确定。</p>' : '';
-      return walkthrough(existing + key + extreme(run ? '固定起点' : '固定摆法', 'minStart', [], shown));
+      return walkthrough(extreme(run ? '固定起点' : '固定摆法', 'minStart', [], shown) + key);
     }
     if ((view === 'overlap' || (!view && ['run-overlap', 'extend-run'].includes(hint.technique))) && run) {
       const shared = cells.flatMap((_, i) => i >= run.maxStart && i < run.minStart + run.length ? [i] : []);
