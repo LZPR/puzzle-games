@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { generatePuzzle } from "./generator.js";
+import { ratePuzzle } from "./hints.js";
 import { cluesFor, runs } from "./puzzles.js";
 
 function seededRandom(seed) {
@@ -48,20 +49,18 @@ function solveWithLineClues(puzzle) {
   assert.fail("Puzzle did not reach a forced solution");
 }
 
-for (const [size, easyMax, mediumMax] of [[5, 2, 4], [10, 3, 6], [15, 4, 8]]) {
+for (const size of [5, 10, 15]) {
   test(`generates forced ${size} × ${size} solutions across all difficulty levels`, () => {
     const random = seededRandom(size);
-    const levels = [
-      ["easy", 1, easyMax],
-      ["medium", easyMax + 1, mediumMax],
-      ["hard", mediumMax + 1, size ** 2],
-    ];
-    for (const [difficulty, minimum, maximum] of levels) {
+    for (const difficulty of ["easy", "medium", "hard"]) {
       const puzzle = generatePuzzle(size, difficulty, random);
       assert.equal(puzzle.size, size);
       assert.equal(puzzle.difficulty, difficulty);
       assert.deepEqual(solveWithLineClues(puzzle), { solution: puzzle.solution, rounds: puzzle.rounds });
-      assert.ok(puzzle.rounds >= minimum && puzzle.rounds <= maximum);
+      const rating = ratePuzzle(cluesFor(puzzle));
+      assert.equal(rating.difficulty, difficulty);
+      assert.ok(Number.isFinite(puzzle.score));
+      assert.equal(puzzle.score, rating.score);
     }
   });
 }

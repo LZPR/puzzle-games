@@ -1,42 +1,12 @@
+import { clueKey, domainsFor } from "./line-domains.js";
+import { ratePuzzle } from "./hints.js";
+import { cluesFor } from "./puzzles.js";
+
 const SIZES = [5, 10, 15];
 const DIFFICULTIES = ["easy", "medium", "hard"];
 const ATTEMPT_LIMIT = 400;
 const RECENT_LIMIT = 128;
-const domainTables = new Map();
 const recentPuzzles = new Map();
-
-function clueKey(mask) {
-  let key = 0;
-  let streak = 0;
-  while (mask) {
-    if (mask & 1) {
-      streak += 1;
-    } else if (streak) {
-      key = (key << 4) | streak;
-      streak = 0;
-    }
-    mask >>>= 1;
-  }
-  return streak ? (key << 4) | streak : key;
-}
-
-function domainsFor(size) {
-  if (!domainTables.has(size)) {
-    const table = new Map();
-    for (let mask = 0; mask < 1 << size; mask += 1) {
-      const key = clueKey(mask);
-      if (!table.has(key)) table.set(key, []);
-      table.get(key).push(mask);
-    }
-    domainTables.set(size, table);
-  }
-  return domainTables.get(size);
-}
-
-export function linePlacements(size, clues) {
-  const key = clues.reduce((value, run) => (value << 4) | run, 0);
-  return domainsFor(size).get(key) ?? [];
-}
 
 function transpose(rows, size) {
   const columns = Array(size).fill(0);
@@ -111,20 +81,11 @@ function randomRows(size, random) {
   return filled < size || filled > size * (size - 1) ? null : rows;
 }
 
-// Counts the propagation chain a player has to follow. Larger grids need
-// their own cutoffs because more clues can interact before they stabilize.
-const roundLimits = {
-  5: [2, 4],
-  10: [3, 6],
-  15: [4, 8],
-};
-
 export function generatePuzzle(size, difficulty, random = Math.random) {
   if (!SIZES.includes(size) || !DIFFICULTIES.includes(difficulty)) {
     throw new RangeError("Unsupported nonogram size or difficulty");
   }
   const domains = domainsFor(size);
-  const [easyMax, mediumMax] = roundLimits[size];
   const group = `${size}-${difficulty}`;
   const recent = recentPuzzles.get(group) ?? [];
   recentPuzzles.set(group, recent);
@@ -133,19 +94,14 @@ export function generatePuzzle(size, difficulty, random = Math.random) {
     if (!rows) continue;
     const rounds = deductionRounds(rows, size, domains);
     if (rounds === null) continue;
-    const rating = rounds <= easyMax ? "easy" : rounds <= mediumMax ? "medium" : "hard";
-    if (difficulty !== rating) continue;
     const id = `random-${size}-${rows.map(mask => mask.toString(36)).join("-")}`;
     if (recent.includes(id)) continue;
+    const solution = rows.flatMap(mask => Array.from({ length: size }, (_, column) => (mask >>> column) & 1));
+    const rating = ratePuzzle(cluesFor({ size, solution }));
+    if (!rating.solved || rating.difficulty !== difficulty) continue;
     recent.push(id);
     if (recent.length > RECENT_LIMIT) recent.shift();
-    return {
-      id,
-      size,
-      difficulty,
-      rounds,
-      solution: rows.flatMap(mask => Array.from({ length: size }, (_, column) => (mask >>> column) & 1)),
-    };
+    return { id, size, difficulty, score: rating.score, rounds, solution };
   }
   throw new Error("Could not generate a nonogram within the attempt limit");
 }

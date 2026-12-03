@@ -1,20 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { findHint } from "./hints.js";
+import { findHint, ratePuzzle } from "./hints.js";
+import { humanLineMoves } from "./human.js";
+import { linePlacements } from "./line-domains.js";
+import { runs } from "./puzzles.js";
 
 test("explains a forced fill with all compatible placements and a final target", () => {
   const clues = { rows: [[2], [1], [1]], columns: [[1], [2], [1]] };
   const board = Array(9).fill(0);
   const hint = findHint(clues, board);
   assert.equal(hint.status, "step");
-  assert.equal(hint.title, "可行摆法的重叠");
+  assert.equal(hint.technique, "run-overlap");
   assert.equal(hint.index, 1);
   assert.equal(hint.mark, 1);
   assert.equal(hint.placementCount, 2);
   assert.deepEqual(hint.placements, [0b011, 0b110]);
   assert.deepEqual(hint.reasonSteps[0].highlights, [0, 1, 2]);
   assert.deepEqual(hint.reasonSteps.at(-1).highlights, [1]);
+  assert.deepEqual(hint.diagram.runs, [{ length: 2, minStart: 0, maxStart: 1 }]);
   assert.deepEqual(board, Array(9).fill(0));
 });
 
@@ -73,4 +77,76 @@ test("explains the required gaps when a line is fully packed", () => {
   const hint = findHint(clues, Array(6).fill(0));
   assert.equal(hint.status, "step");
   assert.match(hint.reasonSteps[1].text, /2 个填充格加上段间至少 1 个空格，正好占满 3 格/);
+});
+
+test("human line moves agree with every compatible placement on small lines", () => {
+  const techniques = new Set();
+  for (let size = 3; size <= 6; size += 1) {
+    const limit = 1 << size;
+    for (let actual = 0; actual < limit; actual += 1) {
+      const cells = Array.from({ length: size }, (_, i) => (actual >> i) & 1);
+      const clue = runs(cells);
+      for (let shown = 0; shown < limit; shown += 1) {
+        const marks = cells.map((bit, i) => shown & (1 << i) ? bit ? 1 : 2 : 0);
+        const moves = humanLineMoves(clue, marks);
+        if (!moves.length) continue;
+        const fills = actual & shown;
+        const crosses = shown ^ fills;
+        const compatible = linePlacements(size, clue).filter(mask => (mask & fills) === fills && !(mask & crosses));
+        for (const move of moves) {
+          techniques.add(move.technique);
+          assert.equal(move.targets & shown, 0);
+          assert.ok(compatible.every(mask => move.mark === 1 ?
+            (mask & move.targets) === move.targets : !(mask & move.targets)));
+        }
+      }
+    }
+  }
+  assert.deepEqual([...techniques].sort(), [
+    "completed-line", "empty-line", "extend-run", "packed-line", "run-fitting",
+    "run-overlap", "seal-run", "separate-runs", "short-gap",
+  ]);
+});
+
+test("oversized merged blocks have an explicit separator deduction", () => {
+  const moves = humanLineMoves([2, 1], [0, 1, 0, 1, 0]);
+  const separator = moves.find(move => move.technique === "separate-runs" && move.merged);
+  assert.equal(separator.targets, 0b00100);
+  assert.equal(separator.mark, 2);
+  assert.equal(separator.merged, 3);
+  assert.equal(separator.longest, 2);
+});
+
+test("seals a block as long as the greatest clue even when its ordinal is unknown", () => {
+  const moves = humanLineMoves([1, 1], [0, 0, 1, 0, 0]);
+  const seal = moves.find(move => move.technique === "seal-run" && move.focusRun === null);
+  assert.equal(seal.targets, 0b01010);
+  assert.equal(seal.longest, 1);
+});
+
+test("a genuinely stalled human path uses a labeled fallback and rates deterministically", () => {
+  const clues = {
+    rows: [[1, 4], [1, 2, 2], [1, 1, 3], [1, 1, 2], [3, 1, 1], [1, 1, 2, 1], [1, 2, 1, 2], [4, 1], [1, 1, 2, 1], [1, 2, 1]],
+    columns: [[2, 1], [2, 2], [2, 1], [2, 5], [2, 1, 1], [1, 1, 1, 1, 1], [1, 1, 5], [3, 2], [5, 1], [1, 4]],
+  };
+  const board = [...[
+    "2221211112", "0021122112", "0022121112", "2212212211", "2111221212",
+    "0021211221", "1211221211", "2221111221", "0021221121", "0022112122",
+  ].join("")].map(Number);
+  const hint = findHint(clues, board);
+  assert.equal(hint.technique, "solver-fallback");
+  assert.equal(hint.index, 51);
+  assert.equal(hint.mark, 1);
+  assert.match(hint.reasonSteps[1].text, /改用求解器/);
+  const rating = ratePuzzle(clues);
+  assert.deepEqual(ratePuzzle(clues), rating);
+  assert.equal(rating.difficulty, "hard");
+  assert.equal(rating.solved, true);
+  assert.ok(rating.fallbacks > 0);
+  assert.ok(rating.score >= 5.6);
+  assert.ok(rating.techniques["run-overlap"] > 0);
+  assert.equal(rating.score, Number(rating.score.toFixed(2)));
+  const simple = ratePuzzle({ rows: [[2], [0]], columns: [[1], [1]] });
+  assert.equal(simple.difficulty, "easy");
+  assert.ok(simple.score < rating.score);
 });
