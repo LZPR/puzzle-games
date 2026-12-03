@@ -287,6 +287,34 @@ lits-game > .ng-stroke-count {
   background: var(--ng-fill);
 }
 
+/* Temporary ink sits inside the cell and never participates in grid input. */
+.ng-preview {
+  position: absolute;
+  inset: 1px;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  color: #281b42;
+  font: 900 clamp(9px, 1.6vmin, 15px)/1 system-ui, sans-serif;
+}
+.ng-preview[data-kind="focus"] { --wash: #dfd1ff; --stripe: #b49cde; }
+.ng-preview[data-kind="neighbor"] { --wash: #ddf6eb; --stripe: #9dd3bf; }
+.ng-cell[data-mark="0"] .ng-preview:is([data-kind="focus"], [data-kind="neighbor"]) {
+  background: repeating-linear-gradient(135deg, var(--wash) 0 4px, var(--stripe) 4px 6px);
+}
+.ng-cell[data-mark="0"] .ng-preview[data-kind="gap"] { background: #ffebac; }
+.ng-preview[data-kind="bound"] { border-bottom: 2px solid #865510; }
+.ng-cell[data-hint="range"]:has(.ng-preview)::before {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px #da7900;
+}
+.ng-cell:has(.ng-preview)::before { z-index: 1; }
+.ng-cell[data-hint="start"]:has(.ng-preview)::before { background: transparent; }
+.ng-cell[data-mark="2"][data-hint="blocker"]:has(.ng-preview) {
+  background: repeating-linear-gradient(135deg, #fff3df 0 4px, #f4c4ba 4px 6px);
+}
+.ng-cell[data-hint="blocker"]::after { opacity: 1; color: #a23732; z-index: 2; }
+
 .ng-cell[data-mark="2"]::after {
   content: "";
   width: 45%;

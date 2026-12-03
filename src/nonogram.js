@@ -211,6 +211,7 @@ class NonogramGame extends GridGame {
   }
 
   highlightHint(step, final) {
+    this.clearPreview();
     for (const element of this.querySelectorAll("[data-hint]")) element.removeAttribute("data-hint");
     this.querySelector("[data-hint-run]")?.removeAttribute("data-hint-run");
     const hint = this.activeHint;
@@ -237,6 +238,67 @@ class NonogramGame extends GridGame {
       for (const offset of blockedOffsets) this.cells[cells[offset]]?.setAttribute("data-hint", "blocker");
     }
     if (final && hint.status === "step") this.cells[hint.index]?.setAttribute("data-hint", "target");
+  }
+
+  clearPreview() {
+    for (const overlay of this.querySelectorAll(".ng-preview")) overlay.remove();
+  }
+
+  previewHint(diagram, candidate, final) {
+    this.clearPreview();
+    const base = this.activeHint?.diagram;
+    if (!base || !diagram || final) return;
+    const { cells, focusRun, view, runIndices, blockedOffsets = [], annotations = [] } = { ...base, ...diagram };
+    const runs = candidate?.runs ?? diagram.runs ?? base.runs;
+    const show = (offset, kind, label = "") => {
+      const cell = this.cells[cells[offset]];
+      if (!cell) return;
+      const overlay = document.createElement("span");
+      overlay.className = "ng-preview";
+      overlay.dataset.kind = kind;
+      overlay.setAttribute("aria-hidden", "true");
+      // Keep the player's solid fills and crosses visible, even in a failed trial.
+      if (this.board[cells[offset]] === MARKS.erase) overlay.textContent = label;
+      cell.append(overlay);
+    };
+    if (view === "marks" || view === "hypothesis") {
+      for (const { kind, from, to } of annotations) {
+        if (kind === "bound" || (kind === "gap" && (view === "marks" || runIndices?.length === 1))) {
+          for (let i = from; i <= to; i++) show(i, kind, kind === "gap" ? "–" : "");
+        }
+      }
+      if (view === "marks") return;
+    }
+    if (candidate) {
+      this.querySelector('[data-hint="start"]')?.removeAttribute("data-hint");
+      const start = this.cells[cells[candidate.start]];
+      if (!start.hasAttribute("data-hint")) start.dataset.hint = "start";
+    }
+    if (view === "exclude") {
+      // Multiple rejected starts are alternatives, never one combined placement.
+      for (const start of diagram.starts) show(start, "bound");
+      if (diagram.starts.length === 1) {
+        for (let j = 0; j < runs[focusRun].length; j++) show(diagram.starts[0] + j, "focus");
+      }
+      return;
+    }
+    if (!candidate && !["left", "right", "fixed", "hypothesis"].includes(view)) return;
+    const bound = !candidate && view === "right" ? "maxStart" : "minStart";
+    const visible = candidate ? runs.map((_, i) => i) : runIndices ?? runs.flatMap((_, i) =>
+      focusRun == null || i === focusRun || (view === "left" && i < focusRun) ||
+        (view === "right" && i > focusRun) ? [i] : []);
+    for (const i of visible) {
+      const run = runs[i];
+      const start = run[bound];
+      for (let j = 0; j < run.length; j++) {
+        show(start + j, focusRun == null || i === focusRun ? "focus" : "neighbor",
+          j === Math.floor((run.length - 1) / 2) ? String(run.length) : "");
+      }
+      if (visible.includes(i + 1)) {
+        show(bound === "maxStart" ? runs[i + 1][bound] - 1 : start + run.length, "gap", "–");
+      }
+    }
+    for (const offset of blockedOffsets) this.cells[cells[offset]]?.setAttribute("data-hint", "blocker");
   }
 
   dismissHint(notify = false) {
