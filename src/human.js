@@ -15,6 +15,71 @@ function interval(start, end) {
   return ((1 << end) - 1) ^ ((1 << start) - 1);
 }
 
+function pack(clue, marks, fromRight = false) {
+  const lengths = fromRight ? [...clue].reverse() : clue;
+  const line = fromRight ? [...marks].reverse() : marks;
+  const length = line.length;
+  const records = [];
+  let cursor = 0;
+  for (const size of lengths) {
+    const blockers = new Set();
+    let start = cursor;
+    for (; start + size <= length; start += 1) {
+      const cross = line.indexOf(2, start);
+      if (cross >= start && cross < start + size) {
+        blockers.add(cross);
+        start = cross;
+      } else if (line[start - 1] === 1) {
+        blockers.add(start - 1);
+      } else if (line[start + size] === 1) {
+        blockers.add(start + size);
+      } else break;
+    }
+    if (start + size > length) return null;
+    const actual = fromRight ? length - start - size : start;
+    records.push({
+      length: size, minStart: actual, maxStart: actual,
+      blockers: [...blockers].map(offset => fromRight ? length - offset - 1 : offset),
+    });
+    cursor = start + size + 1;
+  }
+  return fromRight ? records.reverse() : records;
+}
+
+function blockAnchors(clue, marks, runs) {
+  const anchors = [];
+  for (let first = 0; first < marks.length; first += 1) {
+    if (marks[first] !== 1) continue;
+    let end = first + 1;
+    while (marks[end] === 1) end += 1;
+    const owners = runs.flatMap((run, ordinal) =>
+      run.length >= end - first && run.minStart <= first && run.maxStart + run.length >= end ? [ordinal] : []);
+    if (owners.length === 1) {
+      anchors.push({ first, end, ordinal: owners[0], lengthOnly: clue.filter(size => size >= end - first).length === 1 });
+    }
+    first = end - 1;
+  }
+  return anchors;
+}
+
+function tighten(runs, anchors) {
+  const bounds = runs.map(run => ({ ...run }));
+  for (const { first, end, ordinal } of anchors) {
+    const run = bounds[ordinal];
+    run.minStart = Math.max(run.minStart, end - run.length);
+    run.maxStart = Math.min(run.maxStart, first);
+  }
+  for (let i = 1; i < bounds.length; i += 1) {
+    const previous = bounds[i - 1];
+    bounds[i].minStart = Math.max(bounds[i].minStart, previous.minStart + previous.length + 1);
+  }
+  for (let i = bounds.length - 2; i >= 0; i -= 1) {
+    const next = bounds[i + 1];
+    bounds[i].maxStart = Math.min(bounds[i].maxStart, next.maxStart - bounds[i].length - 1);
+  }
+  return bounds;
+}
+
 // Work left to right through the numbered runs. Cache whether the rest
 // fit after each candidate start, then visit just the feasible boundaries.
 // A numbered run's extreme starts are enough for the overlap and bounds rules.
@@ -138,7 +203,41 @@ export function humanLineMoves(clue, marks) {
     start = offset + 1;
   }
 
+  const left = pack(numbered, marks);
+  const right = pack(numbered, marks, true);
+  const relaxed = left.map((record, ordinal) => ({
+    length: record.length, minStart: record.minStart, maxStart: right[ordinal].maxStart,
+  }));
+  const anchors = blockAnchors(numbered, marks, relaxed);
+  const simple = tighten(relaxed, anchors);
+  const packing = { left, right, anchors, relaxed };
+
+  for (const anchor of anchors) {
+    const { first, end, ordinal } = anchor;
+    if (!anchor.lengthOnly || end - first !== numbered[ordinal]) continue;
+    for (const before of [true, false]) {
+      const side = before ? numbered.slice(0, ordinal) : numbered.slice(ordinal + 1);
+      const start = before ? 0 : end + 1;
+      const stop = before ? first - 1 : length;
+      const sideTotal = side.reduce((sum, size) => sum + size, 0);
+      const gaps = side.length - 1;
+      if (!side.length || sideTotal + gaps !== stop - start) continue;
+      let cursor = start;
+      const packedRuns = side.map(size => {
+        const range = { length: size, minStart: cursor, maxStart: cursor };
+        cursor += size + 1;
+        return range;
+      });
+      const packed = packedRuns.reduce((mask, run) => mask | interval(run.minStart, run.minStart + run.length), 0);
+      const context = interval(first, end) | interval(start, stop);
+      const details = { total: sideTotal, gaps, anchor, packedRuns, before, start, stop };
+      emit("packed-line", packed, 1, context, ordinal, details);
+      emit("packed-line", interval(start, stop) ^ packed, 2, context, ordinal, details);
+    }
+  }
+
   const envelopes = runs.map(run => interval(run.minStart, run.maxStart + run.length));
+  const simpleEnvelopes = simple.map(run => interval(run.minStart, run.maxStart + run.length));
   runs.forEach((run, ordinal) => {
     const finish = run.minStart + run.length;
     const envelope = envelopes[ordinal];
@@ -146,18 +245,29 @@ export function humanLineMoves(clue, marks) {
     const anchored = fills & envelope & ~otherRuns;
     if (run.maxStart < finish) {
       const overlap = interval(run.maxStart, finish);
-      emit(anchored ? "extend-run" : "run-overlap", overlap, 1, overlap | anchored, ordinal);
+      const easier = simple[ordinal];
+      const simpleFinish = easier.minStart + easier.length;
+      const simpleOverlap = easier.maxStart < simpleFinish ? interval(easier.maxStart, simpleFinish) : 0;
+      const easyAnchored = anchors.some(anchor => anchor.ordinal === ordinal);
+      emit(easyAnchored ? "extend-run" : "run-overlap", simpleOverlap, 1, simpleOverlap | anchored, ordinal,
+        { runs: simple, packing });
+      emit(anchored ? "extend-run" : "run-overlap", overlap & ~simpleOverlap, 1, overlap | anchored, ordinal,
+        { constrained: true, packing });
     }
     if (run.minStart === run.maxStart && (fills & envelope) === envelope) {
       const edges = (1 << finish) | (run.minStart ? 1 << (run.minStart - 1) : 0);
-      emit("seal-run", edges, 2, envelope, ordinal);
+      const simpleSeal = simple[ordinal].minStart === simple[ordinal].maxStart;
+      emit("seal-run", edges, 2, envelope, ordinal, { constrained: !simpleSeal, packing });
     }
     const next = runs[ordinal + 1];
     if (next && run.minStart + run.length + 1 === next.maxStart) {
-      emit("separate-runs", 1 << finish, 2, envelopes[ordinal] | envelopes[ordinal + 1], ordinal);
+      emit("separate-runs", 1 << finish, 2, envelopes[ordinal] | envelopes[ordinal + 1], ordinal,
+        { constrained: simple[ordinal].minStart + run.length + 1 !== simple[ordinal + 1].maxStart, packing });
     }
   });
   const covered = envelopes.reduce((mask, envelope) => mask | envelope, 0);
-  emit("run-fitting", full ^ covered, 2, covered);
+  const simpleCovered = simpleEnvelopes.reduce((mask, envelope) => mask | envelope, 0);
+  emit("run-fitting", full ^ simpleCovered, 2, simpleCovered, null, { runs: simple, packing });
+  emit("run-fitting", simpleCovered & ~covered, 2, covered, null, { constrained: true, packing });
   return moves;
 }

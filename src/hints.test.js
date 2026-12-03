@@ -61,15 +61,41 @@ test("limits diagrams to samples while reasoning over every possible placement",
   assert.equal(hint.placementCount, 4);
   assert.equal(hint.placements.length, 3);
   assert.deepEqual(hint.forcedOffsets, [3, 4]);
-  assert.match(hint.reasonSteps[1].text, /第 4 至 5 列/);
+  const overlap = hint.reasonSteps.find(step => step.diagram?.view === "overlap");
+  assert.match(overlap.text, /第 4 至 5 列/);
+  assert.match(hint.reasonSteps.find(step => step.diagram?.view === "right").text, /向前量本段的 5 格/);
 });
 
-test("prioritizes meaningful fill advice over crossing a zero-clue line", () => {
+test("prioritizes the direct cross from a zero clue over a less obvious fill", () => {
   const clues = { rows: [[0], [2], [1]], columns: [[1], [1], [1]] };
   const hint = findHint(clues, Array(9).fill(0));
   assert.equal(hint.status, "step");
-  assert.equal(hint.index, 4);
-  assert.equal(hint.mark, 1);
+  assert.equal(hint.index, 0);
+  assert.equal(hint.mark, 2);
+  assert.equal(hint.technique, "empty-line");
+});
+
+test("an obstacle-derived fixed placement appears once with its blockers", () => {
+  const clues = { rows: [[1], [1], [1]], columns: [[1], [1], [1]] };
+  const hint = findHint(clues, [0, 2, 2, 0, 0, 0, 0, 0, 0]);
+  const fixed = hint.reasonSteps.filter(step => step.diagram?.view === "fixed");
+  assert.equal(hint.technique, "run-overlap");
+  assert.equal(fixed.length, 1);
+  assert.match(fixed[0].text, /跳过第/);
+  assert.doesNotMatch(hint.explanation, /两种极限/);
+  assert.equal(hint.index, 0);
+});
+
+test("seals a uniquely identifiable complete run and packs the remaining exact-length side", () => {
+  const marks = Array(15).fill(0);
+  for (const offset of [0, 8, 9, 10]) marks[offset] = 1;
+  marks[1] = 2;
+  const moves = humanLineMoves([1, 2, 3, 1, 1], marks);
+  assert.ok(moves.some(move => move.technique === "seal-run" && move.targets & (1 << 11)));
+  const suffix = moves.find(move => move.technique === "packed-line" && move.anchor && move.mark === 1);
+  assert.deepEqual(suffix.anchor, { first: 8, end: 11, ordinal: 2, lengthOnly: true });
+  assert.deepEqual(suffix.packedRuns.map(run => run.minStart), [12, 14]);
+  assert.equal(suffix.targets, (1 << 12) | (1 << 14));
 });
 
 test("explains the required gaps when a line is fully packed", () => {
