@@ -62,8 +62,36 @@ test("limits diagrams to samples while reasoning over every possible placement",
   assert.equal(hint.placements.length, 3);
   assert.deepEqual(hint.forcedOffsets, [3, 4]);
   const overlap = hint.reasonSteps.find(step => step.diagram?.view === "overlap");
-  assert.match(overlap.text, /第 4 至 5 列/);
-  assert.match(hint.reasonSteps.find(step => step.diagram?.view === "right").text, /向前量本段的 5 格/);
+  assert.deepEqual(overlap.diagram.annotations, [{ kind: "overlap", label: "每种摆法都覆盖", from: 3, to: 4 }]);
+  assert.deepEqual(overlap.diagram.candidates.map(candidate => candidate.start), [0, 1, 2, 3]);
+  assert.ok(hint.reasonSteps.find(step => step.diagram?.view === "right").diagram.annotations
+    .some(annotation => annotation.kind === "run" && annotation.label === "5 格"));
+});
+
+test("the scrubber skips infeasible starts and shows full compatible witnesses", () => {
+  const clues = {
+    rows: [[1, 3, 3], [6, 2], [1, 2, 1, 2], [2, 3, 1], [2, 3, 1], [3, 1, 1], [2, 6], [5, 1], [1, 3, 1], [2, 3, 1]],
+    columns: [[1, 6], [1, 5, 1], [3, 1, 3], [4, 2], [2, 7], [4, 1, 2], [2, 1, 1, 2], [1, 1, 1], [3, 1, 1, 1], [2, 1, 1, 1]],
+  };
+  const board = [...[
+    "1200100100", "2110111210", "1210200010", "1001100000", "1000100000",
+    "0000120000", "1121110000", "0010100000", "0202111200", "0102100000",
+  ].join("")].map(Number);
+  const hint = findHint(clues, board);
+  const { candidates, focusRun, marks } = hint.diagram;
+  const overlap = hint.reasonSteps.find(step => step.diagram?.view === "overlap");
+  assert.deepEqual(overlap.diagram.candidates, candidates);
+  assert.deepEqual(candidates.map(candidate => candidate.start), [0, 2]);
+  for (const candidate of candidates) {
+    const placement = Array(marks.length).fill(0);
+    assert.equal(candidate.runs[focusRun].minStart, candidate.start);
+    candidate.runs.forEach(run => {
+      assert.equal(run.minStart, run.maxStart);
+      placement.fill(1, run.minStart, run.minStart + run.length);
+    });
+    assert.deepEqual(runs(placement), clues.rows[hint.lineIndex]);
+    assert.ok(marks.every((mark, offset) => mark === 0 || placement[offset] === Number(mark === 1)));
+  }
 });
 
 test("prioritizes the direct cross from a zero clue over a less obvious fill", () => {
@@ -81,7 +109,8 @@ test("an obstacle-derived fixed placement appears once with its blockers", () =>
   const fixed = hint.reasonSteps.filter(step => step.diagram?.view === "fixed");
   assert.equal(hint.technique, "run-overlap");
   assert.equal(fixed.length, 1);
-  assert.match(fixed[0].text, /跳过第/);
+  assert.match(fixed[0].text, /避开图中的阻挡/);
+  assert.ok(fixed[0].diagram.annotations.some(annotation => annotation.kind === "blocked" && annotation.from === 1));
   assert.doesNotMatch(hint.explanation, /两种极限/);
   assert.equal(hint.index, 0);
 });
@@ -113,14 +142,16 @@ test("a constrained hint traces eliminated starts to the actual marked blockers"
   assert.equal(hint.index, 3);
   assert.equal(hint.mark, 2);
   assert.ok(exclusions.some(step => step.diagram.blockedOffsets.includes(2) && /叉号/.test(step.text)));
-  assert.ok(exclusions.some(step => /已有 2 个填充格，而剩余线索只允许 0 格/.test(step.text)));
+  assert.ok(exclusions.some(step => step.diagram.annotations.some(annotation => annotation.label === "已填 2 / 需要 0")));
 });
 
 test("explains the required gaps when a line is fully packed", () => {
   const clues = { rows: [[1, 1], [1]], columns: [[1], [1], [1]] };
   const hint = findHint(clues, Array(6).fill(0));
   assert.equal(hint.status, "step");
-  assert.match(hint.reasonSteps[1].text, /2 个填充格加上段间至少 1 个空格，正好占满 3 格/);
+  assert.match(hint.reasonSteps[1].text, /刚好排满整条线/);
+  assert.deepEqual(hint.reasonSteps[1].diagram.annotations.map(({ kind, from, to }) => [kind, from, to]),
+    [["run", 0, 0], ["run", 2, 2], ["gap", 1, 1]]);
 });
 
 test("human line moves agree with every compatible placement on small lines", () => {

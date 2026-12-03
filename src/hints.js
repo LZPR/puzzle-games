@@ -89,13 +89,63 @@ function solverMoves(line, marks, evidence) {
   }));
 }
 
+const labelRange = (kind, label, from, to = from) => ({ kind, label, from, to });
+
+function runsIn(mask, length) {
+  const runs = [];
+  let offset = 0;
+  while (offset < length) {
+    if (!(mask & (1 << offset))) {
+      offset += 1;
+      continue;
+    }
+    const start = offset;
+    while (offset < length && mask & (1 << offset)) offset += 1;
+    runs.push({ length: offset - start, minStart: start, maxStart: start });
+  }
+  return runs;
+}
+
+function candidatesFor(placements, length, focusRun) {
+  if (focusRun === null) return [];
+  const starts = new Map();
+  for (const mask of placements) {
+    const runs = runsIn(mask, length);
+    const start = runs[focusRun].minStart;
+    if (!starts.has(start)) starts.set(start, { start, runs });
+  }
+  return [...starts.values()].sort((a, b) => a.start - b.start);
+}
+
+function packingAnnotations(runs, indices, fromLeft, blockers, marks) {
+  const labels = [];
+  for (const [order, index] of indices.entries()) {
+    const { length, minStart } = runs[index];
+    labels.push(labelRange("run", `${length} 格`, minStart, minStart + length - 1));
+    if (order === 0) continue;
+    const previous = runs[indices[order - 1]];
+    const previousEnd = previous.minStart + previous.length;
+    if (previousEnd < minStart) {
+      const mandatory = fromLeft ? previousEnd : minStart - 1;
+      labels.push(labelRange("gap", "留一格", mandatory));
+    }
+  }
+  for (const offset of blockers) {
+    const caption = marks[offset] === CROSS ? "避开叉号" : "避免连长";
+    const last = labels.at(-1);
+    if (last?.label === caption && offset === last.to + 1) last.to = offset;
+    else labels.push(labelRange("blocked", caption, offset));
+  }
+  return labels;
+}
+
 function explainExcludedStart(clue, marks, ordinal, start) {
   const end = start + clue[ordinal];
   for (let offset = start; offset < end; offset += 1) {
-    if (marks[offset] === CROSS) return { reason: `会盖住线内第 ${offset + 1} 格的叉号。`, blockedOffsets: [offset] };
+    if (marks[offset] === CROSS) return { reason: "这段会盖住叉号。", blockedOffsets: [offset] };
   }
   for (const offset of [start - 1, end]) {
-    if (marks[offset] === FILL) return { reason: `紧邻的线内第 ${offset + 1} 格已经填充，会把这段拉长。`, blockedOffsets: [offset] };
+    if (marks[offset] === FILL) return { reason: "会连上旁边的填色，让这一段超长。", blockedOffsets: [offset] };
   }
   const sides = [
     { name: "前方", from: 0, to: Math.max(0, start - 1), clues: clue.slice(0, ordinal) },
@@ -107,16 +157,18 @@ function explainExcludedStart(clue, marks, ordinal, start) {
     const fits = linePlacements(section.length, side.clues).some(mask => section.every((mark, offset) =>
       mark === UNKNOWN || Boolean(mask & (1 << offset)) === (mark === FILL)));
     if (fits) continue;
-    const required = side.clues.length ? `线索 ${side.clues.join("、")} 所需的段和间隔` : "留空要求";
-    const context = blockedOffsets.length ? `与线内第 ${blockedOffsets.map(offset => offset + 1).join("、")} 格的已有标记` : "";
-    const range = section.length ? `线内第 ${side.from + 1} 至 ${side.to} 格` : "空范围";
     const needed = side.clues.reduce((sum, size) => sum + size, 0);
     const filled = section.filter(mark => mark === FILL).length;
     if (filled > needed) return {
-      reason: `分隔格之外，${side.name}的${range}已有 ${filled} 个填充格，而剩余线索只允许 ${needed} 格。`,
-      blockedOffsets,
+      reason: `${side.name}已经填得比剩余线索允许的多。`,
+      blockedOffsets, annotations: [labelRange("bound", `已填 ${filled} / 需要 ${needed}`, side.from, side.to - 1)],
     };
-    return { reason: `留出分隔格后，${side.name}的${range}无法同时满足${required}${context}。`, blockedOffsets };
+    return {
+      reason: `留出间隔后，${side.name}的剩余线索没法按顺序放进去。`,
+      blockedOffsets,
+      annotations: section.length && side.clues.length ?
+        [labelRange("bound", `剩余线索 ${side.clues.join("、")}`, side.from, side.to - 1)] : [],
+    };
   }
   return null;
 }
@@ -126,46 +178,12 @@ function boundsSteps(line, move, marks, targetOffset) {
   if (!packing) return [];
   const { left, right, relaxed } = packing;
   const { cells, axis } = line;
-  const place = axis === "row" ? "列" : "行";
-  const label = index => `第 ${index + 1} ${place}`;
-  const positions = indices => indices.map(index => index + 1).join("、");
   const ordinals = focusRun === null ? runs.map((_, index) => index) :
     move.technique === "separate-runs" ? [focusRun, focusRun + 1] : [focusRun];
   const anchors = packing.anchors.filter(anchor => ordinals.some(i =>
     (anchor.ordinal <= i && runs[i].minStart > relaxed[i].minStart) ||
     (anchor.ordinal >= i && runs[i].maxStart < relaxed[i].maxStart)));
   const steps = [];
-
-  function arithmetic(packed, fromLeft) {
-    const bound = fromLeft ? "最早" : "最晚";
-    return ordinals.map(i => {
-      const before = fromLeft ? packed.slice(0, i) : packed.slice(i + 1);
-      const skipped = [...before, packed[i]].some(record => record.blockers.length);
-      const placement = `第 ${i + 1} 段${bound}从${label(packed[i].minStart)}起`;
-      if (skipped) {
-        const indices = fromLeft ? packed.map((_, index) => index).slice(0, i + 1) :
-          packed.map((_, index) => index).slice(i).reverse();
-        const trace = indices.map(index => {
-          const run = packed[index];
-          const range = run.length === 1 ? label(run.minStart) :
-            `第 ${run.minStart + 1} 至 ${run.minStart + run.length} ${place}`;
-          const obstacle = run.exclusions.map(({ first, last, obstacle }) => {
-            const trial = first === last ? label(first) : `第 ${first + 1} 至 ${last + 1} ${place}`;
-            return marks[obstacle] === CROSS
-              ? `试放在${trial}会盖住叉号，必须跳过${label(obstacle)}再放。`
-              : `试放在${trial}会连上${label(obstacle)}的填色，超过 ${run.length} 格，得再挪一格。`;
-          }).join("");
-          return `${obstacle}第 ${index + 1} 段占${range}`;
-        }).join("。");
-        return `${trace}，所以${placement}`;
-      }
-      const counts = before.map(run => run.length).join(" + ");
-      if (fromLeft && before.length) return `前面的段占 ${counts} 格，再留 ${before.length} 个间隔，所以${placement}`;
-      if (!fromLeft && before.length) return `从末端为后面的段留 ${counts} 格和 ${before.length} 个间隔，再向前量本段的 ${packed[i].length} 格，所以${placement}`;
-      return fromLeft ? `前面没有别的段，所以${placement}` :
-        `后面没有别的段，从末端向前量本段的 ${packed[i].length} 格，所以${placement}`;
-    }).join("。");
-  }
 
   const fixedByPacking = ordinals.every(ordinal =>
     left[ordinal].minStart === right[ordinal].maxStart && runs[ordinal].minStart === runs[ordinal].maxStart);
@@ -175,14 +193,22 @@ function boundsSteps(line, move, marks, targetOffset) {
       packed.slice(0, Math.max(...ordinals) + 1) : packed.slice(Math.min(...ordinals));
     const proofRuns = fixedByPacking ? [...relevant, ...right.slice(Math.min(...ordinals))] : relevant;
     const blockers = [...new Set(proofRuns.flatMap(run => run.blockers))].sort((a, b) => a - b);
-    let text = `从${direction}按顺序摆各段，段间至少留一格。${arithmetic(packed, fromLeft)}。`;
+    let text = `从${direction}紧贴着摆，段与段之间留一格。图中起点就是这一侧能推到的边界。`;
+    if (blockers.length) {
+      const crosses = blockers.some(offset => marks[offset] === CROSS);
+      const fills = blockers.some(offset => marks[offset] === FILL);
+      const why = crosses && fills ? "避开叉号，也别连上相邻的填色" :
+        crosses ? "避开叉号" : "别连上相邻的填色";
+      text = `从${direction}依次摆放，留出段间空格。到图中标记处要挪开，${why}。`;
+    }
     let visualRuns = packed;
     let runIndices = fromLeft ? packed.map((_, index) => index).slice(0, Math.max(...ordinals) + 1) :
       packed.map((_, index) => index).slice(Math.min(...ordinals));
     let reservedRunIndices = [];
     if (fixedByPacking) {
       if (!fromLeft) break;
-      text += `再从另一端倒推。${arithmetic(right, false)}。两边算出同一个起点，因此只剩这个位置。`;
+      text = blockers.length ? "两端各留出对应段和间隔，再避开图中的阻挡。起点落在同一处，所以位置固定。" :
+        "两端各留出对应段和间隔。两边的起点落在同一处，所以位置固定。";
       visualRuns = left.map((run, index) => index > Math.max(...ordinals) ? right[index] : run);
       runIndices = visualRuns.map((_, index) => index);
       reservedRunIndices = runIndices.filter(index => !ordinals.includes(index));
@@ -192,6 +218,7 @@ function boundsSteps(line, move, marks, targetOffset) {
       diagram: {
         view: fixedByPacking ? "fixed" : fromLeft ? "left" : "right", runs: visualRuns, focusRun, blockedOffsets: blockers,
         runIndices, reservedRunIndices,
+        annotations: packingAnnotations(visualRuns, runIndices, fromLeft, blockers, marks),
       },
     });
   }
@@ -201,17 +228,27 @@ function boundsSteps(line, move, marks, targetOffset) {
       const reason = anchor.lengthOnly ? "只有这一段的长度足够" : "其他连续段的起点范围无法完整覆盖它";
       const size = runs[ordinal].length;
       steps.push({
-        text: `高亮的 ${end - first} 格已经相连。因为${reason}，它们必须归入第 ${ordinal + 1} 段。段长 ${size} 格，要盖住两端，起点不能早于${label(Math.max(0, end - size))}或晚于${label(first)}。相邻段也必须各让一格。`,
-        highlights: cells.slice(first, end), diagram: { view: "marks", focusRun: ordinal },
+        text: `${reason}，所以它必须盖住整块已填区域。相邻的段还要各留一格。`,
+        highlights: cells.slice(first, end),
+        diagram: {
+          view: "marks", focusRun: ordinal,
+          annotations: [
+            labelRange("run", `已填 ${end - first} 格`, first, end - 1),
+            labelRange("bound", `这段长 ${size} 格，起点范围`, Math.max(0, end - size), first),
+          ],
+        },
       });
     }
-    const locating = ordinals.map(i => runs[i].minStart === runs[i].maxStart ?
-      `第 ${i + 1} 段只能从${label(runs[i].minStart)}起` :
-      `第 ${i + 1} 段只能从${label(runs[i].minStart)}至${label(runs[i].maxStart)}之间起`).join("，");
+    const fixed = ordinals.every(i => runs[i].minStart === runs[i].maxStart);
     steps.push({
-      text: `把这些限制与两端的边界合起来，${locating}。`,
+      text: fixed ? "把这些限制与两端的边界合起来，就只剩图中的位置。" :
+        "合并已填区域和两端的限制，起点只能落在图中标出的范围内。",
       highlights: anchors.flatMap(anchor => cells.slice(anchor.first, anchor.end)),
-      diagram: { view: ordinals.every(i => runs[i].minStart === runs[i].maxStart) ? "fixed" : "marks", runs, focusRun },
+      diagram: {
+        view: fixed ? "fixed" : "marks", runs, focusRun,
+        annotations: ordinals.map(i => labelRange("bound", fixed ? "唯一位置" : "起点范围",
+          runs[i].minStart, runs[i].maxStart)),
+      },
     });
   }
   if (constrained) {
@@ -223,22 +260,26 @@ function boundsSteps(line, move, marks, targetOffset) {
         if (focusRun === null && (start > targetOffset || start + run.length <= targetOffset)) continue;
         const proof = explainExcludedStart(line.clue, marks, ordinal, start);
         if (!proof) continue;
-        const group = grouped.get(proof.reason) ?? [];
+        const key = JSON.stringify([proof.reason, proof.annotations]);
+        const group = grouped.get(key) ?? [];
         group.push({ start, ...proof });
-        grouped.set(proof.reason, group);
+        grouped.set(key, group);
       }
-      for (const [reason, group] of grouped) {
+      for (const group of grouped.values()) {
         const starts = group.map(item => item.start);
         const blockedOffsets = [...new Set(group.flatMap(item => item.blockedOffsets))];
         steps.push({
-          text: `试放第 ${ordinal + 1} 段，从第 ${positions(starts)} ${place}起都不成立：${reason}`,
+          text: `试放图中的位置。${group[0].reason}`,
           highlights: blockedOffsets.map(index => cells[index]),
-          diagram: { view: "exclude", focusRun: ordinal, starts, blockedOffsets },
+          diagram: {
+            view: "exclude", focusRun: ordinal, starts, blockedOffsets,
+            annotations: [...(group[0].annotations ?? []), ...starts.map(start => labelRange("bound", "这里起不行", start))],
+          },
         });
       }
       if (run.minStart === run.maxStart && focusRun !== null) {
         steps.push({
-          text: `排除这些位置后，第 ${ordinal + 1} 段只剩${label(run.minStart)}这一个起点。`,
+          text: "排除这些试放位置后，这一段只剩图中的起点。",
           highlights: cells.slice(run.minStart, run.minStart + run.length),
           diagram: { view: "fixed", runs, focusRun: ordinal },
         });
@@ -249,7 +290,7 @@ function boundsSteps(line, move, marks, targetOffset) {
 }
 
 function stepFor(line, move, marks, evidence, columnCount) {
-  const { axis, lineIndex, cells, name, clue, total, length } = line;
+  const { axis, lineIndex, cells, name, total, length } = line;
   const { technique, mark, runs, focusRun } = move;
   const offset = 31 - Math.clz32(move.targets & -move.targets);
   const target = cells[offset];
@@ -258,23 +299,26 @@ function stepFor(line, move, marks, evidence, columnCount) {
   const samples = placementCount <= 3 ? evidence.placements : [
     evidence.placements[0], evidence.placements[Math.floor(placementCount / 2)], evidence.placements.at(-1),
   ];
-  const where = axis === "row" ? "列" : "行";
   const labels = mask => cells.filter((_, index) => mask & (1 << index));
   const run = runs[focusRun];
-  const runName = run ? `第 ${focusRun + 1} 段长 ${run.length} 格` : "";
   const row = Math.floor(target / columnCount) + 1;
   const column = target % columnCount + 1;
   const action = mark === FILL ? "填充" : "标叉";
   let proof;
   let reasoning = [];
   let proofDiagram;
+  let candidates = [];
 
   switch (technique) {
     case "empty-line":
       proof = "线索为 0，整条线都要留空。填一格就会多出一段。";
+      proofDiagram = { view: "marks", annotations: [labelRange("gap", "整条线留空", 0, length - 1)] };
       break;
     case "completed-line":
-      proof = `线索合计需要 ${total} 个填充格，高亮的填充格已达到这个数。再填一格就会超过总数。`;
+      proof = `这条线需要的 ${total} 个格子已填齐。再填一格就会超过总数。`;
+      proofDiagram = { view: "marks", annotations: [
+        labelRange("run", `已填齐 ${total} 格`, marks.indexOf(FILL), marks.lastIndexOf(FILL)),
+      ] };
       break;
     case "packed-line":
       if (move.anchor) {
@@ -282,76 +326,97 @@ function stepFor(line, move, marks, evidence, columnCount) {
         const side = axis === "row" ? move.before ? "左边" : "右边" : move.before ? "上方" : "下方";
         const blockedOffsets = [move.before ? first - 1 : end];
         reasoning.push({
-          text: `高亮的 ${end - first} 格已经相连，只有第 ${ordinal + 1} 段的长度足够，因此这一段已经填满。`,
+          text: "只有图中这个线索够长，能盖住整块已填区域。这一段已经填满。",
           highlights: cells.slice(first, end),
-          diagram: { view: "fixed", runs, focusRun: ordinal, runIndices: [ordinal] },
+          diagram: {
+            view: "fixed", runs, focusRun: ordinal, runIndices: [ordinal],
+            annotations: [labelRange("run", `${end - first} 格`, first, end - 1)],
+          },
         }, {
-          text: `这一段的${side}先留一格作为段间隔。剩下第 ${move.start + 1} 至 ${move.stop} ${where}，用来摆这一侧的线索段。`,
+          text: `${side}先留一格分开两段，剩下的空间用来摆这一侧的线索。`,
           highlights: blockedOffsets.map(index => cells[index]),
-          diagram: { view: "marks", blockedOffsets },
+          diagram: {
+            view: "marks", blockedOffsets,
+            annotations: [labelRange("gap", "留一格", blockedOffsets[0]), labelRange("bound", "剩余空间", move.start, move.stop - 1)],
+          },
         });
-        proof = `这一侧需要 ${move.total} 个填充格和 ${move.gaps} 个段间空格，正好占满剩余的 ${move.stop - move.start} 格。按顺序摆放，只有这一种位置。`;
+        proof = "连续段和间隔正好占满剩余空间，只能这样摆。";
         const fixed = [runs[ordinal], ...move.packedRuns].sort((a, b) => a.minStart - b.minStart);
-        proofDiagram = { view: "fixed", runs: fixed, focusRun: null };
+        proofDiagram = { view: "fixed", runs: fixed, focusRun: null,
+          annotations: packingAnnotations(fixed, fixed.map((_, i) => i), true, [], marks) };
       } else {
-        proof = `${total} 个填充格加上段间至少 ${move.gaps} 个空格，正好占满 ${length} 格。因此两端没有空余，每相邻两段之间恰好隔一格。`;
-        proofDiagram = { view: "fixed", runs, focusRun: null };
+        proof = "连续段加上段间空格刚好排满整条线，两端都没有空余。";
+        proofDiagram = { view: "fixed", runs, focusRun: null,
+          annotations: packingAnnotations(runs, runs.map((_, i) => i), true, [], marks) };
       }
       break;
     case "run-overlap":
     case "extend-run": {
-      const earliest = run.minStart + 1;
-      const latest = run.maxStart + 1;
-      const overlapEnd = run.minStart + run.length;
-      const overlap = latest === overlapEnd ? `第 ${latest} ${where}` : `第 ${latest} 至 ${overlapEnd} ${where}`;
+      const fixed = run.minStart === run.maxStart;
+      candidates = candidatesFor(evidence.placements, length, focusRun);
       reasoning = boundsSteps(line, move, marks, offset);
-      if (earliest === latest) {
+      if (fixed) {
         proof = reasoning.some(step => step.diagram?.view === "fixed") ? null :
-          `${runName}，只能从第 ${earliest} ${where}起。`;
+          "起点只能落在图中的位置。";
       } else {
-        proof = `起点在第 ${earliest} 至 ${latest} ${where}之间。${runName}，不论放在范围内哪个起点，都会覆盖${overlap}。`;
+        proof = "无论这段往哪边移，都会盖住图中的重叠部分。";
       }
-      proofDiagram = { view: earliest === latest ? "fixed" : "overlap", runs, focusRun, runIndices: [focusRun] };
+      proofDiagram = {
+        view: fixed ? "fixed" : "overlap", runs, focusRun, runIndices: [focusRun], candidates,
+        annotations: [labelRange(fixed ? "run" : "overlap", fixed ? "唯一位置" : "每种摆法都覆盖",
+          run.maxStart, run.minStart + run.length - 1)],
+      };
       break;
     }
     case "short-gap":
-      proof = `叉号或边界把高亮的空段限制为 ${move.end - move.start} 格，最短的线索也要连续填充 ${move.shortest} 格。若在这里填充，连续段就放不下。`;
+      proof = "叉号或边界把这片空位隔开，连最短的一段也放不下。";
+      proofDiagram = { view: "marks", annotations: [
+        labelRange("bound", `空位 ${move.end - move.start} 格 / 最短段 ${move.shortest} 格`, move.start, move.end - 1),
+      ] };
       break;
-    case "seal-run":
+    case "seal-run": {
       if (!move.longest) reasoning = boundsSteps(line, move, marks, offset);
-      proof = move.longest ?
-        `最长的线索是 ${move.longest} 格，高亮区域也已连续填满 ${move.longest} 格。再向任一侧延长，就会超过这条线上任何一段的长度。` :
-        `${runName}，高亮区域已经连续填满这么多格。再向这段任一侧延长，就会超出该段线索。`;
+      proof = move.longest ? "这块已达到最长线索的长度。两侧再填，都会让它超长。" :
+        "这一段已经填够，再填相邻格就会超长。";
+      const first = 31 - Math.clz32(move.evidence & -move.evidence);
+      const last = 31 - Math.clz32(move.evidence);
+      const ends = [first - 1, last + 1].filter(index => marks[index] === UNKNOWN);
+      proofDiagram = { view: "marks", annotations: [
+        labelRange("run", "这一段已填满", first, last),
+        ...ends.map(index => labelRange("gap", "留空", index)),
+      ] };
       break;
+    }
     case "separate-runs":
       if (move.merged) {
-        proof = `填满高亮区域里两块之间的空隙，会把它们连成 ${move.merged} 格。但最长的线索只有 ${move.longest} 格，因此中间必须分开。`;
+        proof = "如果填上空隙，两块就会连成比最长线索还长的一段。";
+        proofDiagram = { view: "marks", annotations: [
+          labelRange("bound", `连起来 ${move.merged} 格 / 最长段 ${move.longest} 格`,
+            31 - Math.clz32(move.evidence & -move.evidence), 31 - Math.clz32(move.evidence)),
+        ] };
       } else {
         reasoning = boundsSteps(line, move, marks, offset);
-        const earliestEnd = run.minStart + run.length;
-        const latestNext = runs[focusRun + 1].maxStart + 1;
-        proof = `${runName}，最早在第 ${earliestEnd} ${where}结束。下一段最晚从第 ${latestNext} ${where}开始，中间只留得出一格，这一格必须用来分隔两段。`;
+        proof = "两段中间只留得出一格，必须用它来分隔。";
       }
       break;
     case "run-fitting": {
       reasoning = boundsSteps(line, move, marks, offset);
-      const bounds = runs.map((candidate, index) =>
-        `第 ${index + 1} 段只可能覆盖第 ${candidate.minStart + 1} 至 ${candidate.maxStart + candidate.length} ${where}`).join("，");
-      proof = `${bounds}。这些范围外的格子无法属于任何连续段。`;
+      proof = "连续段只能落在图中标出的范围内。没有任何一段能覆盖范围外的格子。";
+      proofDiagram = { view: "marks", annotations: runs.map((candidate, index) =>
+        labelRange("bound", `第 ${index + 1} 段可覆盖`, candidate.minStart, candidate.maxStart + candidate.length - 1)) };
       break;
     }
     default:
-      proof = `常用技法没有找到下一步，改用求解器。它核对了 ${placementCount} 种符合当前线索和标记的摆法；对将要指出的格子，采用相反标记会排除全部摆法。`;
+      proof = `改用求解器核对了 ${placementCount} 种合法摆法。如果这里用相反的标记，就一种也摆不成。`;
   }
 
   return result("step", title, {
     axis, lineIndex, index: target, mark, technique, highlights: cells,
     placements: samples, placementCount,
     forcedOffsets: cells.flatMap((_, i) => move.targets & (1 << i) ? [i] : []),
-    diagram: { type: technique, cells, marks, runs, focusRun },
+    diagram: { type: technique, cells, marks, runs, focusRun, candidates },
     reasonSteps: [
-      { text: total ? `看${name}，线索是 ${clue.join("、")}。连续段要保持这个顺序，相邻两段之间至少空一格。` :
-        `看${name}，线索是 0。`, highlights: cells, diagram: { view: "marks" } },
+      { text: `看${name}的线索。`, highlights: cells, diagram: { view: "marks" } },
       ...reasoning,
       ...(proof ? [{ text: proof, highlights: labels(move.evidence), diagram: proofDiagram ?? { view: "marks" } }] : []),
       { text: `第 ${row} 行第 ${column} 列应当${action}。`, highlights: [target] },
