@@ -23,23 +23,33 @@ function pack(clue, marks, fromRight = false) {
   let cursor = 0;
   for (const size of lengths) {
     const blockers = new Set();
+    const exclusions = [];
+    const position = offset => fromRight ? length - 1 - offset : offset;
+    const blocked = offset => {
+      blockers.add(offset);
+      exclusions.push({
+        first: position(fromRight ? start + size - 1 : start),
+        last: position(fromRight ? start : start + size - 1),
+        obstacle: position(offset),
+      });
+    };
     let start = cursor;
     for (; start + size <= length; start += 1) {
       const cross = line.indexOf(2, start);
       if (cross >= start && cross < start + size) {
-        blockers.add(cross);
+        blocked(cross);
         start = cross;
       } else if (line[start - 1] === 1) {
-        blockers.add(start - 1);
+        blocked(start - 1);
       } else if (line[start + size] === 1) {
-        blockers.add(start + size);
+        blocked(start + size);
       } else break;
     }
     if (start + size > length) return null;
     const actual = fromRight ? length - start - size : start;
     records.push({
       length: size, minStart: actual, maxStart: actual,
-      blockers: [...blockers].map(offset => fromRight ? length - offset - 1 : offset),
+      blockers: [...blockers].map(position), exclusions,
     });
     cursor = start + size + 1;
   }

@@ -98,6 +98,24 @@ test("seals a uniquely identifiable complete run and packs the remaining exact-l
   assert.equal(suffix.targets, (1 << 12) | (1 << 14));
 });
 
+test("a constrained hint traces eliminated starts to the actual marked blockers", () => {
+  const clues = {
+    rows: [[2, 2, 1], [2, 1], [1, 1, 2, 1], [3, 1, 2], [5], [1, 3], [2, 1, 1], [1, 1, 2], [1, 2, 1, 1], [1, 1]],
+    columns: [[3, 1], [2, 1, 3], [2, 1], [5, 1], [1, 1], [1, 2], [1, 1, 1, 4], [1, 1, 1], [1, 1, 2], [1, 2, 1, 1]],
+  };
+  const board = [...[
+    "1120001021", "1120002202", "1221221121", "2111212211", "2211111222",
+    "0020222111", "0000021202", "2122021000", "0001021200", "0002021200",
+  ].join("")].map(Number);
+  const hint = findHint(clues, board);
+  const exclusions = hint.reasonSteps.filter(step => step.diagram?.view === "exclude");
+  assert.equal(hint.technique, "run-fitting");
+  assert.equal(hint.index, 3);
+  assert.equal(hint.mark, 2);
+  assert.ok(exclusions.some(step => step.diagram.blockedOffsets.includes(2) && /叉号/.test(step.text)));
+  assert.ok(exclusions.some(step => /已有 2 个填充格，而剩余线索只允许 0 格/.test(step.text)));
+});
+
 test("explains the required gaps when a line is fully packed", () => {
   const clues = { rows: [[1, 1], [1]], columns: [[1], [1], [1]] };
   const hint = findHint(clues, Array(6).fill(0));

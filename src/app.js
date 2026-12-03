@@ -99,12 +99,55 @@ const button = (command, label, style = '') =>
 const toolButton = (command, label, style = '') =>
   `<button type="button" class="button tool-button ${style}" data-command="${command}" aria-pressed="${command === 'fill'}">${icon(command, 22)}<span>${label}</span></button>`;
 
-const diagramNames = { '#': '填色', x: '标叉', '.': '待定' };
+const diagramNames = { '#': '关注的连续段', n: '相邻段', g: '段间必须留空', x: '已标叉', '.': '待定', p: '试摆范围' };
+const diagramAttributes = { '#': ' data-filled', n: ' data-adjacent', g: ' data-gap', x: ' data-crossed', p: ' data-candidate' };
 
-function diagramStrip(marks, { accents = [], label = '', variant = '' } = {}) {
-  const names = variant ? { ...diagramNames, '.': '不在范围内', '#': variant === 'coverage' ? '可能覆盖' : '该段覆盖' } : diagramNames;
-  return `<div class="hint-strip${variant ? ` hint-strip--${variant}` : ''}" role="img" aria-label="${label}${marks.map(mark => names[mark]).join('、')}">
-    ${marks.map((mark, index) => `<i${mark === '#' ? ' data-filled' : ''}${mark === 'x' ? ' data-crossed' : ''}${accents.includes(index) ? ' data-forced' : ''}></i>`).join('')}
+function diagramStrip(marks, { accents = [], blockers = [], starts = [], label = '', variant = '', numbered = false } = {}) {
+  const names = { ...diagramNames, '#': variant === 'coverage' ? '可能覆盖' : variant === 'position' ? '关注的连续段' : '填色' };
+  const strip = `<div class="hint-strip${variant ? ` hint-strip--${variant}` : ''}${numbered ? ' hint-strip--numbered' : ''}" role="img" aria-label="${label}${marks.map((mark, index) => `${numbered ? `第 ${index + 1} 格` : ''}${names[mark]}${blockers.includes(index) ? '，限制起点' : ''}`).join('、')}">
+    ${marks.map((mark, index) => `<i${diagramAttributes[mark] ?? ''}${accents.includes(index) ? ' data-forced' : ''}${blockers.includes(index) ? ' data-blocker' : ''}${starts.includes(index) ? ' data-start' : ''}></i>`).join('')}
+  </div>`;
+  return numbered ? `<div class="hint-counted"><div class="hint-grid-numbers" aria-hidden="true">${marks.map((_, i) => `<span>${i + 1}</span>`).join('')}</div>${strip}</div>` : strip;
+}
+
+function diagramRow(label, marks, options = {}) {
+  return `<div class="hint-diagram-row"><span>${label}</span>${diagramStrip(marks, { label: `${label}，`, numbered: true, ...options })}</div>`;
+}
+
+function extremeStrip(marks, runs, focusRun, bound, demonstrated = null) {
+  const pixels = marks.map(mark => mark === 2 || mark === 'x' ? 'x' : '.');
+  const starts = runs.map(run => run[bound]);
+  runs.forEach((run, i) => {
+    if (demonstrated && !demonstrated.includes(i)) return;
+    const start = starts[i];
+    const end = start + run.length;
+    pixels.fill(i === focusRun ? '#' : 'n', start, end);
+    if (i < runs.length - 1 && (!demonstrated || demonstrated.includes(i + 1))) {
+      const gap = bound === 'maxStart' ? starts[i + 1] - 1 : end;
+      if (pixels[gap] === '.') pixels[gap] = 'g';
+    }
+  });
+  return pixels;
+}
+
+function overlapGuideMarkup() {
+  const marks = [...'x......#.......'];
+  const runs = [
+    { length: 2, minStart: 1, maxStart: 2 },
+    { length: 6, minStart: 4, maxStart: 5 },
+    { length: 3, minStart: 11, maxStart: 12 },
+  ];
+  const overlap = [5, 6, 7, 8, 9];
+  return `<div class="technique-walkthrough">
+    <h4>15 格例题 · 线索 2、6、3</h4>
+    <p>只跟踪中间的六格段。浅绿是相邻段，带短线的是必须预留的间隔。</p>
+    ${diagramRow('当前格子', marks, { blockers: [0, 7] })}
+    <p>从左数起。第 1 格已经标叉，先用第 2、3 格放两格段，再留第 4 格做间隔。六格段最早从第 5 格起，可以盖住第 8 格的已有填色，右边也还放得下三格段。</p>
+    ${diagramRow('最早起点 · 第 5 格', extremeStrip(marks, runs, 1, 'minStart'), { variant: 'position', starts: [4] })}
+    <p>从右往回数。末尾三格段放在第 13 至 15 格，第 12 格预留为空。六格段只能到第 11 格或更早，因此最晚从第 6 格起。左边也放得下两格段和间隔。</p>
+    ${diagramRow('最晚起点 · 第 6 格', extremeStrip(marks, runs, 1, 'maxStart'), { variant: 'position', starts: [5] })}
+    <p>两种极限都盖住第 6 至 10 格，这些格必定填色。第 8 格原先已填，橙框标出其余可以补上的格。</p>
+    ${diagramRow('重叠后的填色', [...'x....#####.....'], { accents: overlap.filter(i => i !== 7) })}
   </div>`;
 }
 
@@ -124,6 +167,7 @@ function techniqueGuideMarkup() {
           <span>推理后</span>${diagramStrip(after, { accents, label: '推理后，' })}
         </div>
         <p>${technique.explanation}</p>
+        ${id === 'run-overlap' ? overlapGuideMarkup() : ''}
       </details>`;
     }).join('')}
   </section>`;
@@ -388,8 +432,9 @@ class PuzzleArcade extends HTMLElement {
     card.querySelector('.hint-text').textContent = steps[this.hintStep].text;
     const placements = card.querySelector('.hint-placements');
     placements.replaceChildren();
-    if (this.hintStep > 0 && !final && hint.diagram && hint.technique !== 'solver-fallback') {
-      placements.innerHTML = this.humanHintDiagram(hint, steps[this.hintStep].highlights ?? []);
+    const current = steps[this.hintStep];
+    if ((current.diagram || this.hintStep > 0) && !final && hint.diagram && hint.technique !== 'solver-fallback') {
+      placements.innerHTML = this.humanHintDiagram(hint, current);
     } else if (this.hintStep > 0 && !final && hint.placements?.length && hint.technique === 'solver-fallback') {
       const samples = hint.placements.slice(0, 4);
       const caption = document.createElement('p');
@@ -430,35 +475,68 @@ class PuzzleArcade extends HTMLElement {
     this.board.highlightHint(this.hintStep, final);
   }
 
-  humanHintDiagram(hint, highlights) {
-    const { cells, marks, runs, focusRun } = hint.diagram;
+  humanHintDiagram(hint, step) {
+    const { cells, marks } = hint.diagram;
+    const { runs, focusRun, view, runIndices, blockedOffsets = [], starts = [] } = { ...hint.diagram, ...step.diagram };
     const labels = ['.', '#', 'x'];
+    const highlights = step.highlights ?? [];
     const accents = cells.flatMap((cell, i) => highlights.includes(cell) ? [i] : []);
+    const pixels = marks.map(mark => labels[mark]);
     const direction = hint.axis === 'column' ? '<p>图中从左到右对应棋盘从上到下。</p>' : '';
-    const row = (label, pixels, selected, variant) =>
-      `<div class="hint-diagram-row"><span>${label}</span>${diagramStrip(pixels, { label: `${label}，`, accents: selected, variant })}</div>`;
-    const existing = row('当前格子', marks.map(mark => labels[mark]), accents);
+    const clueValues = this.board.clueGroups[hint.axis === 'row' ? 'rows' : 'columns'][hint.lineIndex];
+    const clue = `<p class="hint-diagram-clues">线索 ${clueValues.map((length, index) => `<span${index === focusRun ? ' data-focus-run' : ''}>${length}</span>`).join('')}</p>`;
+    const existing = diagramRow('当前格子', pixels, { accents, blockers: blockedOffsets });
     const run = runs[focusRun];
-    if (['run-overlap', 'extend-run'].includes(hint.technique) && run) {
-      const fromStart = start => cells.map((_, i) => i >= start && i < start + run.length ? '#' : '.');
-      return direction + existing + row('最早起点', fromStart(run.minStart), accents, 'position') +
-        row('最晚起点', fromStart(run.maxStart), accents, 'position');
+    const extreme = (title, bound, selected = [], demonstrated = null) => diagramRow(
+      run ? `${title} · 第 ${run[bound] + 1} 格起` : title,
+      extremeStrip(marks, runs, focusRun, bound, demonstrated),
+      { accents: selected, blockers: blockedOffsets, starts: run ? [run[bound]] : [], variant: 'position' },
+    );
+    const walkthrough = content => `<div class="hint-bound-diagram" data-diagram-view="${view ?? 'marks'}">${direction}${clue}${content}</div>`;
+    if (view === 'marks') return walkthrough(existing);
+    if (view === 'exclude') {
+      const candidates = starts.slice(0, 3).map(start => {
+        const outline = cells.flatMap((_, i) => run && i >= start && i < start + run.length ? [i] : []);
+        const candidate = pixels.map((mark, i) => outline.includes(i) && mark === '.' ? 'p' : mark);
+        return diagramRow(`从第 ${start + 1} 格试摆 · 排除`, candidate, { accents: outline, blockers: blockedOffsets, starts: [start] });
+      });
+      return walkthrough(existing + candidates.join(''));
+    }
+    if (view === 'left' || view === 'right') {
+      const fromLeft = view === 'left';
+      const side = runs.flatMap((_, i) => (fromLeft ? i <= focusRun : i >= focusRun) ? [i] : []);
+      const shown = runIndices ?? (run ? side : null);
+      const key = (shown ?? runs).length > 1
+        ? '<p class="hint-diagram-key">浅绿表示给相邻段预留的位置，短横表示间隔。</p>' : '';
+      const edge = hint.axis === 'column' ? (fromLeft ? '上' : '下') : (fromLeft ? '左' : '右');
+      return walkthrough(existing + key + extreme(`从${edge}端数`, fromLeft ? 'minStart' : 'maxStart', [], shown));
+    }
+    if (view === 'fixed') {
+      const shown = runIndices ?? (run ? [focusRun] : null);
+      const key = run && shown.length > 1
+        ? '<p class="hint-diagram-key">浅绿表示两侧预留的位置。紫色段的起点已经确定。</p>' : '';
+      return walkthrough(existing + key + extreme(run ? '固定起点' : '固定摆法', 'minStart', [], shown));
+    }
+    if ((view === 'overlap' || (!view && ['run-overlap', 'extend-run'].includes(hint.technique))) && run) {
+      const shared = cells.flatMap((_, i) => i >= run.maxStart && i < run.minStart + run.length ? [i] : []);
+      const extremes = run.minStart === run.maxStart ? extreme('固定起点', 'minStart', shared, [focusRun]) :
+        extreme('最早起点', 'minStart', shared, [focusRun]) + extreme('最晚起点', 'maxStart', shared, [focusRun]);
+      return walkthrough(extremes);
     }
     if (hint.technique === 'packed-line') {
-      const packed = cells.map((_, i) => runs.some(group => i >= group.minStart && i < group.minStart + group.length) ? '#' : 'x');
-      return direction + existing + row('排满后的段与间隔', packed, []);
+      return walkthrough(existing + extreme('排满后的段与间隔', 'minStart'));
     }
     if (hint.technique === 'run-fitting' || hint.technique === 'separate-runs') {
       const range = (group, index) => {
-        const pixels = cells.map((_, i) => i >= group.minStart && i < group.maxStart + group.length ? '#' : '.');
-        return row(`第 ${index + 1} 段可能覆盖的范围`, pixels, [], 'coverage');
+        const coverage = cells.map((_, i) => i >= group.minStart && i < group.maxStart + group.length ? '#' : '.');
+        return diagramRow(`第 ${index + 1} 段可能覆盖的范围`, coverage, { variant: 'coverage' });
       };
       const ranges = hint.technique === 'separate-runs' && run
         ? runs.slice(focusRun, focusRun + 2).map((group, i) => range(group, focusRun + i))
         : runs.map(range);
-      return direction + existing + ranges.join('');
+      return walkthrough(existing + ranges.join(''));
     }
-    return direction + existing;
+    return walkthrough(existing);
   }
 
   updateState = ({ detail }) => {

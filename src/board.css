@@ -130,7 +130,16 @@ lits-game > .ng-stroke-count {
   background: #ffed9e;
 }
 
+.ng-clue [data-hint-run] {
+  border-radius: 2px;
+  background: #ffcb63;
+  outline: 1px solid #965b08;
+  outline-offset: 1px;
+}
+
 .ng-cell[data-hint="range"]::before,
+.ng-cell[data-hint="start"]::before,
+.ng-cell[data-hint="blocker"]::before,
 .ng-cell[data-hint="target"]::before {
   content: "";
   position: absolute;
@@ -140,6 +149,16 @@ lits-game > .ng-stroke-count {
 
 .ng-cell[data-hint="range"]::before {
   background: #ffda5073;
+}
+
+.ng-cell[data-hint="start"]::before {
+  background: #ffda5073;
+  box-shadow: inset 0 0 0 2px #644175;
+}
+
+.ng-cell[data-hint="blocker"]::before {
+  box-shadow: inset 0 0 0 2px #a23732;
+  background: #f4aaa63b;
 }
 
 .ng-cell[data-hint="target"]::before {

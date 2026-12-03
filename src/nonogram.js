@@ -212,14 +212,29 @@ class NonogramGame extends GridGame {
 
   highlightHint(step, final) {
     for (const element of this.querySelectorAll("[data-hint]")) element.removeAttribute("data-hint");
+    this.querySelector("[data-hint-run]")?.removeAttribute("data-hint-run");
     const hint = this.activeHint;
     if (!hint) return;
+    const reason = hint.reasonSteps?.[step];
+    const focus = reason?.diagram?.focusRun === undefined ? hint.diagram?.focusRun : reason.diagram.focusRun;
     if (hint.axis !== null && hint.lineIndex !== null) {
-      this.querySelectorAll(`.ng-clue--${hint.axis}`)[hint.lineIndex]?.setAttribute("data-hint", "clue");
+      const clue = this.querySelectorAll(`.ng-clue--${hint.axis}`)[hint.lineIndex];
+      clue?.setAttribute("data-hint", "clue");
+      if (Number.isInteger(focus)) clue?.children[focus]?.setAttribute("data-hint-run", "");
     }
     if (step > 0 || hint.status !== "step") {
-      const highlights = hint.reasonSteps?.[step]?.highlights ?? hint.highlights;
+      const highlights = reason?.highlights ?? hint.highlights;
       for (const index of highlights) this.cells[index]?.setAttribute("data-hint", "range");
+    }
+    if (reason?.diagram && hint.diagram && !final) {
+      const { view, blockedOffsets = [], runs = hint.diagram?.runs, focusRun = hint.diagram?.focusRun } = reason.diagram;
+      const cells = hint.diagram.cells;
+      const run = runs?.[focusRun];
+      if (run && ["left", "right", "fixed"].includes(view)) {
+        const start = view === "right" ? run.maxStart : run.minStart;
+        this.cells[cells[start]]?.setAttribute("data-hint", "start");
+      }
+      for (const offset of blockedOffsets) this.cells[cells[offset]]?.setAttribute("data-hint", "blocker");
     }
     if (final && hint.status === "step") this.cells[hint.index]?.setAttribute("data-hint", "target");
   }

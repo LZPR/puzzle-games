@@ -149,9 +149,14 @@ function boundsSteps(line, move, marks, targetOffset) {
           const run = packed[index];
           const range = run.length === 1 ? label(run.minStart) :
             `第 ${run.minStart + 1} 至 ${run.minStart + run.length} ${place}`;
-          const obstacle = run.blockers.length ? `跳过第 ${positions(run.blockers)} ${place}的标记后，` : "";
+          const obstacle = run.exclusions.map(({ first, last, obstacle }) => {
+            const trial = first === last ? label(first) : `第 ${first + 1} 至 ${last + 1} ${place}`;
+            return marks[obstacle] === CROSS
+              ? `试放在${trial}会盖住叉号，必须跳过${label(obstacle)}再放。`
+              : `试放在${trial}会连上${label(obstacle)}的填色，超过 ${run.length} 格，得再挪一格。`;
+          }).join("");
           return `${obstacle}第 ${index + 1} 段占${range}`;
-        }).join("；");
+        }).join("。");
         return `${trace}，所以${placement}`;
       }
       const counts = before.map(run => run.length).join(" + ");
@@ -170,19 +175,17 @@ function boundsSteps(line, move, marks, targetOffset) {
       packed.slice(0, Math.max(...ordinals) + 1) : packed.slice(Math.min(...ordinals));
     const proofRuns = fixedByPacking ? [...relevant, ...right.slice(Math.min(...ordinals))] : relevant;
     const blockers = [...new Set(proofRuns.flatMap(run => run.blockers))].sort((a, b) => a - b);
-    const skipped = blockers.length ? "连续段避开叉号，段间空格避开填充格。" : "";
-    let text = `从${direction}按顺序挨着摆各段，每相邻两段留一格。${skipped}${arithmetic(packed, fromLeft)}。`;
+    let text = `从${direction}按顺序摆各段，段间至少留一格。${arithmetic(packed, fromLeft)}。`;
     let visualRuns = packed;
     let runIndices = fromLeft ? packed.map((_, index) => index).slice(0, Math.max(...ordinals) + 1) :
       packed.map((_, index) => index).slice(Math.min(...ordinals));
     let reservedRunIndices = [];
     if (fixedByPacking) {
       if (!fromLeft) break;
-      text += `再从另一端挨着摆：${arithmetic(right, false)}。两边算出同一个起点，因此只剩这个位置。`;
+      text += `再从另一端倒推。${arithmetic(right, false)}。两边算出同一个起点，因此只剩这个位置。`;
       visualRuns = left.map((run, index) => index > Math.max(...ordinals) ? right[index] : run);
       runIndices = visualRuns.map((_, index) => index);
       reservedRunIndices = runIndices.filter(index => !ordinals.includes(index));
-      if (reservedRunIndices.length) text += "其他段的位置用来显示两侧预留的空间。";
     }
     steps.push({
       text, highlights: blockers.length ? blockers.map(index => cells[index]) : cells,
