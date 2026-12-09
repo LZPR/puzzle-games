@@ -61,6 +61,28 @@ nonogram-game > * {
   pointer-events: none;
 }
 
+.ng-clue-sum {
+  grid-area: 1 / 1;
+  z-index: 1;
+  padding: 3px;
+  background: var(--ng-clues);
+  color: var(--ng-ink);
+  text-align: center;
+  white-space: pre-line;
+  font-size: clamp(10px, 3cqw, 16px);
+  font-weight: 800;
+  line-height: 1.5;
+  pointer-events: none;
+}
+
+.ng-corner:has(.ng-clue-sum:not([hidden])) .ng-motif { visibility: hidden; }
+
+.ng-clue[role="button"] { cursor: pointer; }
+.ng-clue:is([data-show-sum], :focus-visible) {
+  outline: 2px solid var(--ng-fill);
+  outline-offset: -2px;
+}
+
 .ng-floating-stroke-count {
   position: fixed;
   z-index: 20;

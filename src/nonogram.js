@@ -56,6 +56,7 @@ class NonogramGame extends GridGame {
   }
 
   disconnectedCallback() {
+    this.hideClueSum();
     clearInterval(this.tick);
     if (this.request) this.message = "";
     this.stopGeneration(true);
@@ -142,6 +143,7 @@ class NonogramGame extends GridGame {
   }
 
   draw() {
+    this.hideClueSum();
     const { rows, columns } = cluesFor(this.puzzle);
     this.clueGroups = { rows, columns };
     const { size } = this.puzzle;
@@ -151,12 +153,13 @@ class NonogramGame extends GridGame {
     this.style.setProperty("--ng-header", `${header}fr`);
     this.style.setProperty("--ng-slot-count", size + header);
     const clues = (groups, axis) => groups.map((group, index) => `
-      <div class="ng-clue ng-clue--${axis}" role="img" aria-label="第 ${index + 1} ${axis === "row" ? "行" : "列"}提示：${group.join("、")}">
+      <div class="ng-clue ng-clue--${axis}" role="button" tabindex="0" data-axis="${axis}" data-line="${index}" data-sum="${group.reduce((sum, n) => sum + n, 0)}" aria-label="第 ${index + 1} ${axis === "row" ? "行" : "列"}提示：${group.join("、")}，总和 ${group.reduce((sum, n) => sum + n, 0)}">
         ${group.map(n => `<span>${n}</span>`).join("")}
       </div>`).join("");
     this.innerHTML = `
-      <div class="ng-corner" aria-hidden="true">
-        <span class="ng-motif">${"010111010".split("").map(pixel => `<i class="ng-pixel ng-pixel--${pixel}"></i>`).join("")}</span>
+      <div class="ng-corner">
+        <span class="ng-motif" aria-hidden="true">${"010111010".split("").map(pixel => `<i class="ng-pixel ng-pixel--${pixel}"></i>`).join("")}</span>
+        <span class="ng-clue-sum" role="status" hidden></span>
         <span class="ng-stroke-count" aria-hidden="true" hidden></span>
       </div>
       <div class="ng-columns">${clues(columns, "column")}</div>
@@ -168,7 +171,49 @@ class NonogramGame extends GridGame {
         }).join("")}</div>`).join("")}
       </div>`;
     this.bindGrid();
+    this.bindClueSums();
     this.paint(false);
+  }
+
+  bindClueSums() {
+    this.clueSum = this.querySelector(".ng-clue-sum");
+    for (const clue of this.querySelectorAll(".ng-clue")) {
+      clue.addEventListener("pointerenter", event => {
+        if (event.pointerType !== "touch" && !event.buttons) this.showClueSum(clue);
+      });
+      clue.addEventListener("pointerleave", () => {
+        if (!this.clueSumTimer) this.hideClueSum();
+      });
+      clue.addEventListener("focus", () => this.showClueSum(clue));
+      clue.addEventListener("blur", () => this.hideClueSum());
+      clue.addEventListener("click", () => this.showClueSum(clue, true));
+      clue.addEventListener("keydown", event => {
+        if (event.key === "Escape") this.hideClueSum();
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          this.showClueSum(clue, true);
+        }
+      });
+    }
+    this.grid.addEventListener("pointerdown", () => this.hideClueSum());
+  }
+
+  showClueSum(clue, temporary = false) {
+    this.hideClueSum();
+    this.activeSumClue = clue;
+    clue.setAttribute("data-show-sum", "");
+    const { axis, line, sum } = clue.dataset;
+    this.clueSum.textContent = `第 ${Number(line) + 1} ${axis === "row" ? "行" : "列"}\n合计 ${sum}`;
+    this.clueSum.hidden = false;
+    if (temporary) this.clueSumTimer = setTimeout(() => this.hideClueSum(), 3000);
+  }
+
+  hideClueSum() {
+    clearTimeout(this.clueSumTimer);
+    this.clueSumTimer = null;
+    this.activeSumClue?.removeAttribute("data-show-sum");
+    this.activeSumClue = null;
+    if (this.clueSum) this.clueSum.hidden = true;
   }
 
   paintClues(animate) {
@@ -184,7 +229,7 @@ class NonogramGame extends GridGame {
         if (clue.hasAttribute("data-matched") === matched) return;
         clue.toggleAttribute("data-matched", matched);
         clue.toggleAttribute("data-animate-match", matched && animate);
-        const label = `第 ${index + 1} ${name}提示：${expected.join("、")}`;
+        const label = `第 ${index + 1} ${name}提示：${expected.join("、")}，总和 ${expected.reduce((sum, n) => sum + n, 0)}`;
         clue.setAttribute("aria-label", matched ? `${label}，已匹配` : label);
       });
     }
