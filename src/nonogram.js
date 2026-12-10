@@ -1,6 +1,7 @@
 import { GridGame, MARK_NAMES, MARKS } from "./grid-game.js";
 import { cluesFor, matches, PUZZLES } from "./puzzles.js";
 import { findHint, ratePuzzle } from "./hints.js";
+import { besideLine, filledRuns } from "./line-counts.js";
 
 const SAVE_KEY = "nonogram-progress-v1";
 const DEFAULT_SIZE = 10;
@@ -159,7 +160,6 @@ class NonogramGame extends GridGame {
     this.innerHTML = `
       <div class="ng-corner">
         <span class="ng-motif" aria-hidden="true">${"010111010".split("").map(pixel => `<i class="ng-pixel ng-pixel--${pixel}"></i>`).join("")}</span>
-        <span class="ng-clue-sum" role="status" hidden></span>
         <span class="ng-stroke-count" aria-hidden="true" hidden></span>
       </div>
       <div class="ng-columns">${clues(columns, "column")}</div>
@@ -176,7 +176,6 @@ class NonogramGame extends GridGame {
   }
 
   bindClueSums() {
-    this.clueSum = this.querySelector(".ng-clue-sum");
     for (const clue of this.querySelectorAll(".ng-clue")) {
       clue.addEventListener("pointerenter", event => {
         if (event.pointerType !== "touch" && !event.buttons) this.showClueSum(clue);
@@ -200,20 +199,74 @@ class NonogramGame extends GridGame {
 
   showClueSum(clue, temporary = false) {
     this.hideClueSum();
+    if (this.stroke) return;
     this.activeSumClue = clue;
     clue.setAttribute("data-show-sum", "");
     const { axis, line, sum } = clue.dataset;
-    this.clueSum.textContent = `第 ${Number(line) + 1} ${axis === "row" ? "行" : "列"}\n合计 ${sum}`;
-    this.clueSum.hidden = false;
+    const doc = this.ownerDocument;
+    this.lineCounts = doc.createElement("div");
+    this.lineCounts.className = "ng-line-counts";
+    this.lineCounts.setAttribute("role", "status");
+    this.lineCounts.setAttribute("aria-label", `第 ${Number(line) + 1} ${axis === "row" ? "行" : "列"}`);
+    doc.body.append(this.lineCounts);
+    const addBadge = (text, first, last = first, isSum = false) => {
+      const badge = doc.createElement("span");
+      badge.className = `ng-stroke-count ng-floating-stroke-count${isSum ? " ng-clue-sum" : " ng-run-count"}`;
+      badge.textContent = text;
+      this.lineCounts.append(badge);
+      return { badge, first, last, isSum };
+    };
+    this.lineBadges = [addBadge(`合计 ${sum}`, clue, clue, true)];
+    for (const run of filledRuns(this.board, this.puzzle.size, axis, Number(line))) {
+      const entry = addBadge(`${run.length}`, this.cells[run.first], this.cells[run.last]);
+      entry.badge.setAttribute("aria-label", `连续填色 ${run.length} 格`);
+      this.lineBadges.push(entry);
+    }
+    this.positionLineCounts();
+    this.lineCountEvents = new AbortController();
+    const options = { signal: this.lineCountEvents.signal, capture: true };
+    doc.defaultView.addEventListener("scroll", this.positionLineCounts, options);
+    doc.defaultView.addEventListener("resize", this.positionLineCounts, options);
+    doc.defaultView.visualViewport?.addEventListener("resize", this.positionLineCounts, options);
+    doc.defaultView.visualViewport?.addEventListener("scroll", this.positionLineCounts, options);
+    doc.addEventListener("pointerdown", event => {
+      if (!clue.contains(event.target)) this.hideClueSum();
+    }, options);
     if (temporary) this.clueSumTimer = setTimeout(() => this.hideClueSum(), 3000);
   }
+
+  positionLineCounts = () => {
+    if (!this.activeSumClue) return;
+    const { defaultView, documentElement } = this.ownerDocument;
+    const view = defaultView.visualViewport;
+    const left = view?.offsetLeft ?? 0;
+    const top = view?.offsetTop ?? 0;
+    const viewport = { left, top,
+      right: left + (view?.width ?? documentElement.clientWidth),
+      bottom: top + (view?.height ?? documentElement.clientHeight) };
+    const { axis } = this.activeSumClue.dataset;
+    for (const { badge, first, last, isSum } of this.lineBadges) {
+      const start = first.getBoundingClientRect();
+      const end = last.getBoundingClientRect();
+      const rect = { left: start.left, top: start.top, right: end.right, bottom: end.bottom };
+      // Keep the total near the clue numbers at the board-facing end of the header.
+      if (isSum && axis === "row") rect.left = Math.max(rect.left, rect.right - 60);
+      if (isSum && axis === "column") rect.top = Math.max(rect.top, rect.bottom - 30);
+      const { x, y } = besideLine(rect, badge.getBoundingClientRect(), axis, viewport);
+      badge.style.left = `${x}px`;
+      badge.style.top = `${y}px`;
+    }
+  };
 
   hideClueSum() {
     clearTimeout(this.clueSumTimer);
     this.clueSumTimer = null;
     this.activeSumClue?.removeAttribute("data-show-sum");
     this.activeSumClue = null;
-    if (this.clueSum) this.clueSum.hidden = true;
+    this.lineCountEvents?.abort();
+    this.lineCounts?.remove();
+    this.lineCounts = null;
+    this.lineBadges = [];
   }
 
   paintClues(animate) {
@@ -236,6 +289,7 @@ class NonogramGame extends GridGame {
   }
 
   paint(animateClues = true) {
+    this.hideClueSum();
     const { size } = this.puzzle;
     const marks = this.displayedBoard();
     this.cells.forEach((cell, index) => {
